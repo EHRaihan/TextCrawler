@@ -35,29 +35,40 @@ The app is native Kotlin with Jetpack Compose, with no Python inside, which keep
 tabs:
 
 - **Build:** paste links (any messy text works: messages, e-mails, markdown or HTML lists; duplicates and
-  `utm_*`/`fbclid` tracking are dropped), or share a page to LinkBinder from your browser. Reorder the queue with
-  ▲ ▼ ✕, then tap **Build PDF**.
+  `utm_*`/`fbclid` tracking are dropped), share a page to LinkBinder from your browser, **import** a file
+  (.txt/.csv incl. Pocket exports, browser bookmarks, saved .html pages, .zip HTML exports such as Notion), or
+  **scan a page** for its chapter links, RSS/Atom feed and sitemap and tick what you want. The queue is kept
+  between launches: tick what to build now, tap a link to rename its chapter, reorder with ▲ ▼. **Test 1st link**
+  shows what a run will find before a long crawl. **Save as** PDF, EPUB or Markdown (one file, or one per link
+  in a .zip with front matter for AI/RAG tools), with images off, compressed, full or grayscale (e-ink).
+  **Website settings** choose how pages are read (fast, JavaScript when needed, always JavaScript; auto-scroll;
+  click "load more"), what is kept (full text, outline, code only, keyword sections; remove elements; recipe
+  cards with a servings multiplier), URL filters and delays, and can be saved per site. Builds keep running in
+  the background with a progress notification. Failed links say why (needs JavaScript, bot check, login,
+  rate-limited, not found) with a one-tap fix, and **Retry failed** fetches only those. An optional **AI step**
+  (off by default) can add TL;DR boxes, distill, clean fluff or run your own instruction through any
+  OpenAI-compatible endpoint (Ollama, LM Studio, OpenRouter, Groq…).
 - **Format:** one-tap presets (Book, Clean Modern, Phone Reader, Compact Print) and a **live page preview** that
   updates as you change anything (tap it for full-screen, pinch to zoom). Fonts include your own `.ttf`/`.otf`.
-  Contents with clickable or plain links, sidebar bookmarks, and clickable web links in the text. Secondary
-  settings sit in collapsed drawers. PDFs are always black text on white. Options are remembered; the password
-  never is.
-- **History:** one compact card per run. Expand it to see the links and log. Open, Share or delete the PDF,
-  remove the entry, or **Clear all**. History can be switched off, which deletes it.
+  Contents with clickable or plain links, sidebar bookmarks, clickable web links (links between pages of the
+  book jump inside it), capture date, continuous-scroll paper and a wide notes margin. PDFs are always black
+  text on white. Options are remembered; the password never is.
+- **History:** one compact card per run. Open, Share or delete its file(s), **rebuild** it in another format, or
+  **check a series for new chapters** (full updated book or new chapters only), from cached pages.
 - **Guide:** quick start, one-tap recipes (offline book, study pack, AI/NotebookLM bundle, weekend digest,
   research archive), what each feature does, and a troubleshooting list.
 
 How it works:
 
-- **Engine:** a Kotlin port of the desktop engine, using Jsoup with CSS and XPath selectors. It does the same hub
-  and next-page detection and noise removal. JavaScript pages are rendered on the phone in an off-screen WebView
-  (the Chrome engine), whose cookies and cache are cleared after every run.
-- **PDF:** pages are drawn with Android's own PDF engine, so you get justification, hyphenation and any script
-  the phone can show. PDFBox then adds the clickable contents, bookmarks, metadata, and AES-256 with print/copy
-  permissions.
-- **Saving:** PDFs go to **Downloads/LinkBinder**, written straight from memory.
+- **Engine:** a Kotlin port of the desktop engine, using Jsoup with CSS and XPath selectors, plus schema.org
+  (JSON-LD) recipe/FAQ/how-to extraction and Reddit thread reading. JavaScript pages are rendered on the phone in
+  an off-screen WebView (ads, trackers, fonts and media blocked), whose cookies and cache are cleared after every run.
+- **PDF:** pages are drawn with Android's own PDF engine (justification, hyphenation, any script the phone can
+  show, code in grey boxes, figures kept with captions, nested comment threads). PDFBox then adds the clickable
+  contents, bookmarks, links, images as compact JPEGs, metadata, and AES-256 with print/copy permissions.
+- **Saving:** files go to **Downloads/LinkBinder**.
 - **Builds:** every push rebuilds the app on GitHub Actions, and the engine's unit tests run against the same
-  offline test site as the desktop.
+  offline test site as the desktop. A separate opt-in suite (`LIVE_SITES=1`) checks real websites.
 
 ---
 
@@ -204,7 +215,7 @@ style options are saved: never links, selectors or passwords.
 
 - **No outbound data except the page requests.** No analytics, crash reporting, update checks or telemetry. The
   headless browser (if used) is started with background networking, sync, component updates and metrics turned off.
-- **Nothing sensitive is persisted.** The queue, selectors and passwords are never saved; only PDF style options are remembered (and, on Android, the run history you can clear). Scraped text stays
+- **Nothing sensitive is persisted.** Passwords are never saved. On the desktop the queue and selectors aren't saved either; on Android the queue, website rules and run history (with cached page text for rebuilds) stay in the app's private storage and can be cleared. The optional AI key stays on the phone. Scraped text stays
   in memory. The PDF is assembled in memory and encrypted in memory, so an unencrypted copy never touches the disk
   when a password is set.
 - **Ephemeral scratch folder.** This holds only the headless browser profile. It is a private temp folder

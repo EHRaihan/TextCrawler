@@ -38,6 +38,7 @@ import app.linkbinder.platform.Ai
 import app.linkbinder.platform.AiSettings
 import app.linkbinder.platform.CrawlService
 import app.linkbinder.platform.Files
+import app.linkbinder.platform.Fonts
 import app.linkbinder.platform.HistoryEntry
 import app.linkbinder.platform.HistoryStore
 import app.linkbinder.platform.Images
@@ -86,6 +87,8 @@ class MainViewModel private constructor(private val app: Application) {
             instance ?: MainViewModel(app).also { instance = it }
         }
     }
+
+    init { Fonts.init(app) }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val prefs = Prefs(app)

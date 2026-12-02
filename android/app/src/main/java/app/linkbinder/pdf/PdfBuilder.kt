@@ -80,6 +80,8 @@ class PdfBuilder(private val o: PdfOptions, private val imageSizes: Map<String, 
     private val baseFace: Typeface = when (o.font) {
         FontChoice.SERIF -> Typeface.SERIF; FontChoice.SANS -> Typeface.SANS_SERIF; FontChoice.MONO -> Typeface.MONOSPACE
         FontChoice.CUSTOM -> loadCustomFont(o.customFontPath) ?: Typeface.SERIF
+        else -> app.linkbinder.platform.Fonts.typeface(o.font)
+            ?: if (o.font == FontChoice.OPEN_SANS) Typeface.SANS_SERIF else Typeface.SERIF
     }
     private val headFace: Typeface =
         if (o.font == FontChoice.SERIF) Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD) else Typeface.create(baseFace, Typeface.BOLD)

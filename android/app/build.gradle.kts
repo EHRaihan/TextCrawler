@@ -15,7 +15,8 @@ android {
         minSdk = 29          // Android 10+: MediaStore Downloads, no storage permission needed
         targetSdk = 35
         versionCode = (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1) + 100
-        versionName = "2.0.0"
+        versionName = "3.0.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildTypes {
@@ -73,4 +74,7 @@ dependencies {
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")  // PDF bookmarks, links, AES-256
 
     testImplementation("junit:junit:4.13.2")
+    // On-device tests only (not in the APK).
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
 }

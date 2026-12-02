@@ -10,21 +10,21 @@ It has two apps that share the same behaviour, each with its own engine port:
 
 ## Android layout (`android/app/src/main/java/app/linkbinder/`)
 - `engine/` is pure Kotlin with no Android imports, so it is unit-testable on the JVM:
-  - `Urls` (normalize, isLikelyPage), `Extractor` (noise removal and blocks)
-  - `Detect` (hub/chapter lists, next links, `contentLinks` for follow mode), `Robots` (robots.txt)
-  - `Fetcher` (HttpURLConnection, retries, 429 slow-down, `RateLimitedException`, pluggable `Renderer`)
-  - `Crawler`: hub / chain / follow-every-link modes, `LinkWarning` + `FollowDecision` confirm callback,
-    and a `warnings` list
-- `pdf/PdfBuilder.kt` lays out and draws the pages (all PdfOptions). `pdf/PdfFinisher.kt` adds TOC links,
-  bookmarks, metadata and AES-256 with print/copy permissions via PDFBox.
-- `platform/`: `WebViewRenderer` (JS pages in an off-screen WebView), `Files` (MediaStore Downloads/LinkBinder,
-  open/share), `Stores` (history JSON, prefs; the password is never saved).
-- `MainViewModel.kt` and `ui/`: Build / Format / History / Guide tabs. `Components.kt` holds the design tokens
-  (warm `CanvasBg`, borderless white `Panel`s, one `Accent`) and the setting widgets (`Group`, collapsed `Drawer`).
-  `OptionsScreen.kt` is the Format tab: `LayoutPreset` chips plus a live preview drawn by `PdfBuilder.preview()`.
-- `Urls.extractLinks` turns any pasted text into an ordered, de-duplicated, tracking-free list of links.
-- Unit tests: `android/app/src/test/.../` (`CrawlerTest`, `UrlsTest`, `ExtractorLinkTest`). They use a plain-socket fixture HTTP server, because
-  `com.sun.net.httpserver` is not on Android's test classpath.
+  - `Urls` (normalize, isLikelyPage, `extractLinks` for messy pastes, `passesFilters`), `Extractor` (noise removal,
+    blocks, `ExtractOptions`: exclude selector, images, extract modes, page fixes)
+  - `Detect` (hub/chapter lists, next links, `contentLinks`, `linkShare`), `Robots`, `Discover` (scan: hub + feeds + sitemaps)
+  - `Structured` (JSON-LD recipe/FAQ/HowTo/byline via `MiniJson`), `Threads` (Reddit JSON, shreddit, old.reddit)
+  - `Fetcher` (HttpURLConnection, retries, 429 slow-down, `FetchMode`, `Diagnosis` on errors, cookies, local imports)
+  - `Crawler`: hub / chain / follow modes, per-site rules, filters, `probe` (Test 1st link), `update` (new chapters)
+- `export/Exporters.kt`: EPUB 3 and Markdown (single, split .zip, `_assets/`) writers, pure Kotlin.
+- `pdf/PdfBuilder.kt` lays out and draws pages (all PdfOptions, images as placeholders, continuous paper, notes margin,
+  cross-links); `PdfFinisher` adds links, bookmarks, JPEG images, metadata and AES-256 via PDFBox.
+- `platform/`: `WebViewRenderer` (asset blocker, auto-scroll, click), `Files`, `Stores` (prefs, queue, site rules,
+  history, `ResultCache`, AI settings), `Images`, `Imports`, `Ai`, `CrawlService` (foreground notification).
+- `MainViewModel.kt` is an app-wide session (not an AndroidViewModel), so runs survive the activity. `ui/`: Build /
+  Format / History / Guide tabs; `Components.kt` holds the design tokens and setting widgets.
+- Tests: `src/test/.../` (`CrawlerTest`, `UrlsTest`, `ExtractorLinkTest`, `FeaturesTest`; `LiveSitesTest` runs only with
+  `LIVE_SITES=1`) and `src/androidTest/.../DeviceTest` (PDF/images on a device or emulator).
 
 ## Build and test
 - **CI is the build machine.** `.github/workflows/build.yml` runs on every push to `main`:
@@ -34,7 +34,10 @@ It has two apps that share the same behaviour, each with its own engine port:
   - Then it publishes a Release with `LinkBinder.exe` and `LinkBinder.apk`. Phone link:
     `https://github.com/EHRaihan/TextCrawler/releases/latest/download/LinkBinder.apk`
 - Watch runs with `gh run list/view --repo EHRaihan/TextCrawler`. Get failures with `gh run view <id> --log-failed`.
-- There is no Android SDK/JDK on the dev PC. Kotlin compile errors only show up in CI, so read the `e:` lines there.
+- Local builds work too: a portable JDK 17, Gradle 8.11.1 and the Android SDK live in `C:\dev`
+  (`powershell -File C:\dev\gr.ps1 testDebugUnitTest`). Run Gradle from PowerShell with the sandbox off; the
+  script points TEMP at `C:\dev\tmp` (Java's loopback sockets fail under the default temp dir).
+- Live website suite: `$env:LIVE_SITES="1"; $env:LIVE_OUT="C:\dev\tmp\live"` then the test task; it writes a report.
 - Desktop, locally: `python tests/smoke_test.py`, `python tests/regression_test.py`,
   `python run_app.py --selftest out.txt`.
 

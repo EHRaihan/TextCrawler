@@ -25,7 +25,9 @@ enum class MarginPreset(val label: String, val mm: Float) {
 }
 
 enum class FontChoice(val label: String) {
-    SERIF("Serif (book)"), SANS("Sans-serif (Roboto)"), MONO("Monospace"), CUSTOM("Custom font")
+    SERIF("Serif (system)"), SANS("Roboto (system sans)"), EB_GARAMOND("EB Garamond (classic book)"),
+    LORA("Lora (screen serif)"), OPEN_SANS("Open Sans (modern sans)"), LIBERATION_SERIF("Liberation Serif (academic)"),
+    MONO("Monospace"), CUSTOM("Custom font"),
 }
 
 enum class TextAlign(val label: String) { JUSTIFIED("Justified"), LEFT("Left-aligned") }
@@ -177,10 +179,10 @@ enum class LayoutPreset(val label: String, val hint: String) {
 
     fun applyTo(o: PdfOptions): PdfOptions = when (this) {
         BOOK -> o.copy(pageSize = PageSize.BOOK_6X9, orientation = Orientation.PORTRAIT, margin = MarginPreset.CUSTOM,
-            customMarginMm = 18f, font = FontChoice.SERIF, fontSize = 11f, lineSpacing = 1.45f,
+            customMarginMm = 18f, font = FontChoice.EB_GARAMOND, fontSize = 11f, lineSpacing = 1.45f,
             align = TextAlign.JUSTIFIED, paragraphStyle = ParagraphStyle.INDENTED)
         MODERN -> o.copy(pageSize = PageSize.A4, orientation = Orientation.PORTRAIT, margin = MarginPreset.NORMAL,
-            font = FontChoice.SANS, fontSize = 10.5f, lineSpacing = 1.5f, align = TextAlign.LEFT,
+            font = FontChoice.OPEN_SANS, fontSize = 10.5f, lineSpacing = 1.5f, align = TextAlign.LEFT,
             paragraphStyle = ParagraphStyle.SPACED)
         PHONE -> o.copy(pageSize = PageSize.PHONE, orientation = Orientation.PORTRAIT, margin = MarginPreset.CUSTOM,
             customMarginMm = 8f, fontSize = 13.5f, lineSpacing = 1.45f, align = TextAlign.LEFT,

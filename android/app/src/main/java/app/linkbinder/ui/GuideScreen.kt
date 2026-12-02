@@ -99,7 +99,7 @@ private val features = listOf(
         "URL filters; delays. Save them for a site and they're used for its links automatically.",
     "Clear errors" to "Failed links say why (needs JavaScript, bot check, login, rate-limited) with a one-tap fix, " +
         "and Retry failed fetches only those.",
-    "Format tab" to "Presets, a live preview, your own fonts, contents, bookmarks, clickable links (links between pages " +
+    "Format tab" to "Presets, a live preview, bundled book fonts (EB Garamond, Lora, Open Sans, Liberation Serif) or your own, contents, bookmarks, clickable links (links between pages " +
         "of the book jump inside it), capture date, continuous-scroll paper and a wide notes margin.",
     "History" to "Open, share or delete files; rebuild a past run in another format; check a series for new chapters.",
     "AI (optional, off)" to "Point it at Ollama, LM Studio or an OpenAI-compatible service for TL;DR boxes, summaries, " +
@@ -182,6 +182,8 @@ fun GuideScreen(vm: MainViewModel, notify: (String) -> Unit, openFormat: () -> U
                     modifier = Modifier.padding(top = 6.dp))
                 Text("No accounts, no tracking. Only the pages you add are opened.", color = Muted, fontSize = 12.sp,
                     textAlign = TextAlign.Center)
+                Text(app.linkbinder.platform.Fonts.CREDITS, color = Muted, fontSize = 11.sp, textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(top = 8.dp))
             }
         }
     }
