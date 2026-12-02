@@ -1,7 +1,13 @@
 package app.linkbinder.ui
 
+import android.annotation.SuppressLint
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,23 +18,29 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
-import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -48,141 +60,156 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import app.linkbinder.MainViewModel
 import app.linkbinder.engine.FollowDecision
+import app.linkbinder.engine.Urls
+import app.linkbinder.model.Diagnosis
+import app.linkbinder.model.ExtractMode
+import app.linkbinder.model.FetchMode
+import app.linkbinder.model.ImageMode
+import app.linkbinder.platform.AiTask
+import app.linkbinder.platform.Files
+import app.linkbinder.platform.OutputFormat
 
 @Composable
 fun BuildScreen(vm: MainViewModel, notify: (String) -> Unit) {
     val clipboard = LocalClipboardManager.current
     var confirmClear by remember { mutableStateOf(false) }
-    var showWebsite by remember { mutableStateOf(false) }
     var showDetails by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf<Int?>(null) }
+    var scanAsk by remember { mutableStateOf(false) }
+    val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) notify(vm.importFile(uri))
+    }
+    fun pasteClipboard() {
+        val text = clipboard.getText()?.text.orEmpty()
+        if (text.isBlank()) notify("Clipboard is empty") else notify(vm.addLinks(text))
+    }
 
     LazyColumn(
         Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        // ------------------------------------------------------------ link input
         item {
-            SectionTitle("Add links", Modifier.padding(start = 4.dp, bottom = 6.dp))
-            OutlinedTextField(
-                value = vm.input, onValueChange = { vm.input = it }, enabled = !vm.running,
-                placeholder = { Text("Paste links — or any message, e-mail or list that contains them", color = Muted) },
-                minLines = 3, maxLines = 6, modifier = Modifier.fillMaxWidth(),
-            )
-            Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Button(onClick = { notify(vm.addLinks()) }, enabled = !vm.running && vm.input.isNotBlank()) { Text("Add to queue") }
-                Gap(8)
-                TextButton(onClick = {
-                    val text = clipboard.getText()?.text.orEmpty()
-                    if (text.isBlank()) notify("Clipboard is empty") else notify(vm.addLinks(text))
-                }, enabled = !vm.running) { Text("Paste & add") }
+            Panel {
+                OutlinedTextField(
+                    value = vm.input, onValueChange = { vm.input = it }, enabled = !vm.running,
+                    placeholder = { Text("Paste links — or any message, e-mail or list that contains them", color = Muted) },
+                    minLines = 2, maxLines = 6, modifier = Modifier.fillMaxWidth().padding(10.dp),
+                )
+                Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 10.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { importer.launch(arrayOf("*/*")) }, enabled = !vm.running) { Text("Import file") }
+                    TextButton(onClick = { scanAsk = true }, enabled = !vm.running && !vm.scanning) {
+                        Text(if (vm.scanning) "Scanning…" else "Scan a page")
+                    }
+                    Box(Modifier.weight(1f))
+                    if (vm.input.isBlank()) OutlinedButton(onClick = { pasteClipboard() }, enabled = !vm.running, shape = ButtonShape) { Text("Paste") }
+                    else Button(onClick = { notify(vm.addLinks()) }, enabled = !vm.running, shape = ButtonShape) { Text("Add") }
+                }
             }
         }
 
+        // ------------------------------------------------------------ queue
         item {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
-                SectionTitle("Queue · top = first in the PDF", Modifier.padding(start = 4.dp).weight(1f))
-                Text(if (vm.queue.isEmpty()) "empty" else "${vm.queue.size} link${if (vm.queue.size == 1) "" else "s"}",
-                    color = Muted, fontSize = 12.sp)
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+                val sel = vm.queue.count { it.selected }
+                SectionTitle(if (vm.queue.isEmpty()) "Queue" else "Queue · ${vm.queue.size}" +
+                    if (sel != vm.queue.size) " · $sel ticked" else "", Modifier.padding(start = 4.dp).weight(1f))
+                if (vm.queue.isNotEmpty()) {
+                    TextButton(onClick = { vm.selectAll(sel != vm.queue.size) }, enabled = !vm.running) {
+                        Text(if (sel != vm.queue.size) "Tick all" else "Untick all", color = Muted, fontSize = 13.sp)
+                    }
+                    TextButton(onClick = { confirmClear = true }, enabled = !vm.running) { Text("Clear", color = Muted, fontSize = 13.sp) }
+                }
             }
         }
         if (vm.queue.isEmpty()) item {
             Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 AntMark(44, alpha = 0.25f)
-                Text("No links yet. Paste them above, or share a page to LinkBinder from your browser.",
+                Text("No links yet. Paste them above, share a page to LinkBinder from your browser, or scan an index page.",
                     color = Muted, fontSize = 13.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
-                AssistChip(onClick = {
-                    val text = clipboard.getText()?.text.orEmpty()
-                    if (text.isBlank()) notify("Clipboard is empty") else notify(vm.addLinks(text))
-                }, label = { Text("Paste from clipboard") }, enabled = !vm.running)
-            }
-        }
-        itemsIndexed(vm.queue, key = { i, u -> "$i|$u" }) { i, url ->
-            Row(
-                Modifier.fillMaxWidth().background(CardBg, ButtonShape).padding(start = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("${i + 1}.", color = Muted, fontSize = 13.sp, modifier = Modifier.width(26.dp))
-                Text(url.substringAfter("://"), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    fontSize = 14.sp, modifier = Modifier.weight(1f))
-                IconButton(onClick = { vm.move(i, -1) }, enabled = !vm.running && i > 0) { Icon(Icons.Filled.KeyboardArrowUp, "Move up") }
-                IconButton(onClick = { vm.move(i, +1) }, enabled = !vm.running && i < vm.queue.lastIndex) { Icon(Icons.Filled.KeyboardArrowDown, "Move down") }
-                IconButton(onClick = { vm.remove(i) }, enabled = !vm.running) { Icon(Icons.Filled.Close, "Remove", tint = Muted) }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AssistChip(onClick = { pasteClipboard() }, label = { Text("Paste from clipboard") }, enabled = !vm.running)
+                    AssistChip(onClick = { scanAsk = true }, label = { Text("Scan an index page") }, enabled = !vm.running)
+                }
             }
         }
         if (vm.queue.isNotEmpty()) item {
-            TextButton(onClick = { confirmClear = true }, enabled = !vm.running) { Text("Clear queue", color = Muted) }
-        }
-
-        item {
             Panel {
-                Row(Modifier.fillMaxWidth().clickable { showWebsite = !showWebsite }.padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Text("Website settings", fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                    Text(if (showWebsite) "Hide" else "Selectors, JavaScript, speed", color = Muted, fontSize = 12.sp)
-                }
-                if (showWebsite) Column(Modifier.padding(start = 14.dp, end = 14.dp, bottom = 10.dp)) {
-                    val c = vm.crawl
-                    SettingSwitch("Render JavaScript pages", c.renderJs, { vm.crawl = c.copy(renderJs = it) },
-                        hint = "Uses the phone's built-in browser engine for pages that need it")
-                    SettingSwitch("Respect robots.txt", c.respectRobots, { vm.crawl = c.copy(respectRobots = it) },
-                        hint = "Skip pages a site asks crawlers not to open (recommended; links you add are always opened)")
-                    SettingText("Sub-part links (CSS or XPath)", c.linkSelector, { vm.crawl = c.copy(linkSelector = it) }, "auto")
-                    SettingText("Content body (CSS or XPath)", c.contentSelector, { vm.crawl = c.copy(contentSelector = it) }, "auto")
-                    SettingText("Next-page link (CSS or XPath)", c.nextSelector, { vm.crawl = c.copy(nextSelector = it) }, "auto")
-                    SettingSlider("Delay between requests", c.delaySec.toFloat(), 0f..10f, 0.5f,
-                        { "%.1f s".format(it) }, { vm.crawl = c.copy(delaySec = it.toDouble()) })
-                    SettingSlider("Max pages per link", c.maxPagesPerLink.toFloat(), 10f..1000f, 10f,
-                        { it.toInt().toString() }, { vm.crawl = c.copy(maxPagesPerLink = it.toInt()) })
-                    SettingSlider("Retries on network errors", c.retries.toFloat(), 0f..6f, 1f,
-                        { it.toInt().toString() }, { vm.crawl = c.copy(retries = it.toInt()) })
+                vm.queue.forEachIndexed { i, q ->
+                    if (i > 0) Divider()
+                    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = q.selected, onCheckedChange = { vm.toggle(i) }, enabled = !vm.running,
+                            colors = CheckboxDefaults.colors(checkedColor = Accent))
+                        Column(Modifier.weight(1f).clickable(enabled = !vm.running) { renaming = i }.padding(vertical = 6.dp)) {
+                            Text(q.title.ifBlank { q.url.substringAfter("://").substringAfter('/').ifBlank { q.url.substringAfter("://") } },
+                                maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                                color = if (q.selected) Ink else Muted)
+                            Text(Urls.hostKey(q.url).ifBlank { q.url }.replace(app.linkbinder.engine.LOCAL_HOST, "imported file"),
+                                maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp, color = Muted)
+                        }
+                        IconButton(onClick = { vm.move(i, -1) }, enabled = !vm.running && i > 0) { Icon(Icons.Filled.KeyboardArrowUp, "Move up", tint = Muted) }
+                        IconButton(onClick = { vm.move(i, +1) }, enabled = !vm.running && i < vm.queue.lastIndex) { Icon(Icons.Filled.KeyboardArrowDown, "Move down", tint = Muted) }
+                        IconButton(onClick = { vm.remove(i) }, enabled = !vm.running) { Icon(Icons.Filled.Close, "Remove", tint = Muted) }
+                    }
                 }
             }
+            Text("Tap a link to rename it in the headings and contents. Unticked links stay in the queue for later.",
+                color = Muted, fontSize = 12.sp, modifier = Modifier.padding(start = 4.dp, top = 4.dp))
         }
 
+        // ------------------------------------------------------------ output
+        item { OutputCard(vm) }
+        item { WebsiteSettings(vm) }
         item {
             Panel {
-                Column(Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                     val c = vm.crawl
-                    SettingSwitch("Follow every link on the page", c.followLinks, { vm.crawl = c.copy(followLinks = it) },
+                    SettingSwitch("Follow every link on the page", c.followLinks, { vm.updateCrawl(c.copy(followLinks = it)) },
                         hint = if (c.followLinks) "Opens each link in the page's content one by one, in order"
                         else "Off: chapter lists and “next” links are detected automatically. Keep off for Wikipedia-style sites.",
                         enabled = !vm.running)
                     if (c.followLinks) SettingSlider("How deep to follow", c.followDepth.toFloat(), 1f..3f, 1f,
                         { if (it.toInt() == 1) "1 · links on the page" else "${it.toInt()} · links of links" },
-                        { vm.crawl = c.copy(followDepth = it.toInt()) }, enabled = !vm.running)
+                        { vm.updateCrawl(c.copy(followDepth = it.toInt())) }, enabled = !vm.running)
                 }
             }
         }
+        item { AiDrawer(vm) }
 
+        // ------------------------------------------------------------ build
         item {
             Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
-                if (!vm.running) Button(
-                    onClick = { vm.start()?.let(notify) }, modifier = Modifier.fillMaxWidth().height(54.dp),
-                    shape = ButtonShape,
-                ) { Text("Build PDF${if (vm.queue.isNotEmpty()) " (${vm.queue.size})" else ""}", fontWeight = FontWeight.SemiBold) }
-                else OutlinedButton(onClick = { vm.cancel() }, modifier = Modifier.fillMaxWidth().height(54.dp),
+                if (!vm.running) Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(onClick = { vm.testFirst()?.let(notify) }, enabled = !vm.probing && vm.queue.isNotEmpty(),
+                        modifier = Modifier.height(54.dp), shape = ButtonShape) { Text(if (vm.probing) "Testing…" else "Test 1st link") }
+                    Gap(8)
+                    val n = vm.queue.count { it.selected }
+                    Button(onClick = { vm.start()?.let(notify) }, modifier = Modifier.weight(1f).height(54.dp), shape = ButtonShape) {
+                        Text("Build ${vm.format.label.substringBefore(',').substringBefore(" e-book")}${if (n > 0) " ($n)" else ""}",
+                            fontWeight = FontWeight.SemiBold)
+                    }
+                } else OutlinedButton(onClick = { vm.cancel() }, modifier = Modifier.fillMaxWidth().height(54.dp),
                     shape = ButtonShape) { Text("Cancel") }
-                if (vm.running || vm.progress > 0f) LinearProgressIndicator(
+                if (vm.running) LinearProgressIndicator(
                     progress = { vm.progress }, color = Accent, trackColor = Hairline,
                     modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
                 )
-                if (vm.status.isNotEmpty()) Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (vm.status.isNotEmpty() && (vm.running || vm.result == null)) Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (vm.running) { AntMark(18); Gap(6) }
                     Text(vm.status, color = Muted, fontSize = 13.sp, style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"))
                 }
-                vm.lastPdf?.let { uri ->
-                    Row(Modifier.padding(top = 8.dp)) {
-                        Button(onClick = { vm.open(uri)?.let(notify) }, modifier = Modifier.weight(1f)) { Text("Open PDF") }
-                        Gap(8)
-                        OutlinedButton(onClick = { vm.share(uri) }, modifier = Modifier.weight(1f)) { Text("Share") }
-                    }
-                }
             }
         }
+        vm.result?.let { r -> if (!vm.running) item { ResultCard(vm, r, notify) } }
+        if (!vm.running && vm.failures.isNotEmpty()) item { FailuresCard(vm, notify) }
 
         if (vm.runLog.isNotEmpty()) item {
             Panel {
-                Row(Modifier.fillMaxWidth().clickable { showDetails = !showDetails }.padding(horizontal = 14.dp, vertical = 10.dp),
+                Row(Modifier.fillMaxWidth().clickable { showDetails = !showDetails }.padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Text("Details of this run", fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
                     Text(if (showDetails) "Hide" else "${vm.runLog.size} lines", color = Muted, fontSize = 12.sp)
@@ -199,6 +226,7 @@ fun BuildScreen(vm: MainViewModel, notify: (String) -> Unit) {
         }
     }
 
+    // ------------------------------------------------------------ dialogs
     if (confirmClear) AlertDialog(
         onDismissRequest = { confirmClear = false },
         title = { Text("Clear queue?") }, text = { Text("Remove all ${vm.queue.size} links from the queue.") },
@@ -206,6 +234,77 @@ fun BuildScreen(vm: MainViewModel, notify: (String) -> Unit) {
         dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } },
         containerColor = Color.White,
     )
+
+    renaming?.let { i ->
+        val q = vm.queue.getOrNull(i)
+        if (q == null) renaming = null else {
+            var text by remember(i) { mutableStateOf(q.title) }
+            AlertDialog(
+                onDismissRequest = { renaming = null },
+                title = { Text("Title in the book") },
+                text = {
+                    Column {
+                        Text(q.url, color = Muted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        OutlinedTextField(text, { text = it }, singleLine = true, placeholder = { Text("The page's own title", color = Muted) },
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+                    }
+                },
+                confirmButton = { TextButton(onClick = { vm.rename(i, text); renaming = null }) { Text("Save") } },
+                dismissButton = { TextButton(onClick = { vm.rename(i, ""); renaming = null }) { Text("Use page title") } },
+                containerColor = Color.White,
+            )
+        }
+    }
+
+    if (scanAsk) {
+        var url by remember { mutableStateOf(Urls.extractLinks(vm.input).firstOrNull() ?: vm.queue.firstOrNull()?.url ?: "") }
+        AlertDialog(
+            onDismissRequest = { scanAsk = false },
+            title = { Text("Scan a page for links") },
+            text = {
+                Column {
+                    Text("Paste a contents page, archive, docs home or site address. LinkBinder lists its chapter links, " +
+                        "feed and sitemap entries so you can tick the ones you want.", fontSize = 14.sp, color = Muted)
+                    OutlinedTextField(url, { url = it }, singleLine = true, placeholder = { Text("https://…", color = Muted) },
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+                }
+            },
+            confirmButton = { TextButton(onClick = { scanAsk = false; vm.scan(url)?.let(notify) }) { Text("Scan") } },
+            dismissButton = { TextButton(onClick = { scanAsk = false }) { Text("Cancel") } },
+            containerColor = Color.White,
+        )
+    }
+
+    vm.found?.let { list -> FoundDialog(vm, list, notify) }
+    vm.probe?.let { p ->
+        AlertDialog(
+            onDismissRequest = { vm.probe = null },
+            title = { Text(if (p.error != null) "First link failed" else "First link: looks good") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    if (p.error != null) {
+                        Text(p.diagnosis?.label ?: "Failed", fontWeight = FontWeight.SemiBold, color = Bad)
+                        Text(p.error, fontSize = 13.sp, color = Muted, modifier = Modifier.padding(top = 4.dp))
+                        Text(diagnosisHelp(p.diagnosis), fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+                    } else {
+                        Text(p.title, fontWeight = FontWeight.SemiBold)
+                        Text("${p.kind} · %,d words on this page".format(p.words), color = Muted, fontSize = 13.sp)
+                        if (p.diagnosis == Diagnosis.EMPTY) Text(diagnosisHelp(p.diagnosis), color = Bad, fontSize = 13.sp,
+                            modifier = Modifier.padding(top = 6.dp))
+                        p.preview.forEach {
+                            Text(it.take(220) + if (it.length > 220) "…" else "", fontSize = 13.sp,
+                                modifier = Modifier.padding(top = 8.dp))
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { vm.probe = null }) { Text("OK") } },
+            containerColor = Color.White,
+        )
+    }
+
+    vm.verifyUrl?.let { url -> VerifyDialog(url, onDone = { vm.verifyUrl = null; vm.retryFailed()?.let(notify) },
+        onCancel = { vm.verifyUrl = null }) }
 
     // The crawler is paused, waiting for a decision about a page with lots of links.
     vm.linkWarning?.let { w ->
@@ -253,3 +352,262 @@ fun BuildScreen(vm: MainViewModel, notify: (String) -> Unit) {
     )
 }
 
+private fun diagnosisHelp(d: Diagnosis?): String = when (d) {
+    Diagnosis.NEEDS_JS, Diagnosis.EMPTY -> "The page builds its text with JavaScript. Set Fetching to “Always render JavaScript” " +
+        "in Website settings, or use Retry with JS after building."
+    Diagnosis.BOT_CHECK -> "The site shows a bot check. After building, tap “Verify in browser”, pass the check, then retry."
+    Diagnosis.LOGIN -> "The page needs you to be signed in. After building, tap “Sign in in browser”, sign in, then retry."
+    Diagnosis.RATE_LIMITED -> "The site is asking for fewer requests. Raise the delay between requests and try later."
+    Diagnosis.NOT_FOUND -> "The address doesn't exist (any more). Check the link."
+    Diagnosis.NETWORK -> "Check the internet connection and try again."
+    else -> "Check the link, or try again later."
+}
+
+// ---------------------------------------------------------------- output
+@Composable
+private fun OutputCard(vm: MainViewModel) {
+    Panel {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+            SettingChoice("Save as", vm.format, OutputFormat.entries, { it.label }, { vm.updateFormat(it) }, enabled = !vm.running)
+            SettingSwitch("One file per link", vm.separateFiles, { vm.updateSeparate(it) }, enabled = !vm.running,
+                hint = if (vm.separateFiles) "For unrelated articles" else "Off: one combined file, in queue order")
+            SettingChoice("Images", vm.crawl.images, ImageMode.entries, { it.label }, { vm.updateCrawl(vm.crawl.copy(images = it)) },
+                enabled = !vm.running)
+            SettingSwitch("Remove built links from the queue", vm.removeBuilt, { vm.updateRemoveBuilt(it) },
+                hint = "Use the queue as a read-later inbox")
+        }
+    }
+}
+
+// ---------------------------------------------------------------- website settings
+@Composable
+private fun WebsiteSettings(vm: MainViewModel) {
+    val c = vm.crawl
+    val set: (app.linkbinder.model.CrawlSettings) -> Unit = vm::updateCrawl
+    val host = vm.rulesHost
+    val custom = c.contentSelector.isNotBlank() || c.linkSelector.isNotBlank() || c.nextSelector.isNotBlank() ||
+        c.excludeSelector.isNotBlank() || c.onlyMatching.isNotBlank() || c.skipMatching.isNotBlank() ||
+        c.fetchMode != FetchMode.AUTO || c.extractMode != ExtractMode.FULL || c.autoScroll || c.clickSelector.isNotBlank()
+    val summary = buildList {
+        add(c.fetchMode.label.substringBefore(" ("))
+        if (c.extractMode != ExtractMode.FULL) add(c.extractMode.label)
+        if (custom) add("custom rules")
+        if (host != null && host in vm.siteRules) add("saved for $host")
+    }.joinToString(" · ")
+    Drawer("Website settings", summary) {
+        if (host != null) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp)) {
+            if (custom || host in vm.siteRules) Box(Modifier.size(8.dp).background(Accent, CircleShape))
+            Text(if (host in vm.siteRules) "  Saved rules for $host are used for its links." else "  Remember these settings for $host?",
+                fontSize = 13.sp, color = Muted, modifier = Modifier.weight(1f))
+        }
+        if (host != null) Row(Modifier.horizontalScroll(rememberScrollState())) {
+            TextButton(onClick = { vm.saveRulesForHost(host) }) { Text(if (host in vm.siteRules) "Update rules" else "Save for this site") }
+            if (host in vm.siteRules) {
+                TextButton(onClick = { vm.loadRulesForHost(host) }) { Text("Load") }
+                TextButton(onClick = { vm.forgetRulesForHost(host) }) { Text("Forget", color = Muted) }
+            }
+        }
+        SectionTitle("Fetching", Modifier.padding(top = 8.dp))
+        SettingChoice("Pages are read with", c.fetchMode, FetchMode.entries, { it.label }, { set(c.copy(fetchMode = it)) })
+        SettingSwitch("Respect robots.txt", c.respectRobots, { set(c.copy(respectRobots = it)) },
+            hint = "Skip pages a site asks crawlers not to open (links you add are always opened)")
+        SettingSlider("Delay between requests", c.delaySec.toFloat(), 0f..10f, 0.5f,
+            { "%.1f s".format(it) }, { set(c.copy(delaySec = it.toDouble())) })
+        SettingSlider("Max pages per link", c.maxPagesPerLink.toFloat(), 10f..1000f, 10f,
+            { it.toInt().toString() }, { set(c.copy(maxPagesPerLink = it.toInt())) })
+        SettingSlider("Retries on network errors", c.retries.toFloat(), 0f..6f, 1f,
+            { it.toInt().toString() }, { set(c.copy(retries = it.toInt())) })
+
+        SectionTitle("What to keep", Modifier.padding(top = 12.dp))
+        SettingChoice("Extract", c.extractMode, ExtractMode.entries, { it.label }, { set(c.copy(extractMode = it)) })
+        if (c.extractMode == ExtractMode.KEYWORDS)
+            SettingText("Keywords (comma-separated)", c.keywords, { set(c.copy(keywords = it)) }, "e.g. install, config")
+        SettingSwitch("Clean recipe cards", c.cleanRecipes, { set(c.copy(cleanRecipes = it)) },
+            hint = "Recipe pages become just ingredients and steps, without the life story")
+        if (c.cleanRecipes) Row(Modifier.horizontalScroll(rememberScrollState()).padding(bottom = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Servings ", color = Muted, fontSize = 13.sp)
+            listOf(0.5, 1.0, 2.0, 3.0).forEach { f ->
+                FilterChip(selected = c.recipeScale == f, onClick = { set(c.copy(recipeScale = f)) },
+                    label = { Text(if (f == 0.5) "½×" else "${f.toInt()}×") }, shape = ButtonShape, border = null,
+                    colors = FilterChipDefaults.filterChipColors(containerColor = Subtle, selectedContainerColor = AccentMuted,
+                        selectedLabelColor = Accent))
+            }
+        }
+        SettingText("Content body (CSS or XPath)", c.contentSelector, { set(c.copy(contentSelector = it)) }, "auto")
+        SettingText("Remove elements (CSS or XPath)", c.excludeSelector, { set(c.copy(excludeSelector = it)) },
+            "e.g. .author-note, #comments")
+
+        SectionTitle("Series & boundaries", Modifier.padding(top = 12.dp))
+        SettingText("Sub-part links (CSS or XPath)", c.linkSelector, { set(c.copy(linkSelector = it)) }, "auto")
+        SettingText("Next-page link (CSS or XPath)", c.nextSelector, { set(c.copy(nextSelector = it)) }, "auto")
+        SettingText("Only URLs matching", c.onlyMatching, { set(c.copy(onlyMatching = it)) }, "e.g. /docs/*")
+        SettingText("Skip URLs matching", c.skipMatching, { set(c.copy(skipMatching = it)) }, "e.g. */tag/*, /author/")
+
+        SectionTitle("JavaScript pages", Modifier.padding(top = 12.dp))
+        SettingSwitch("Auto-scroll infinite pages", c.autoScroll, { set(c.copy(autoScroll = it)) },
+            hint = "Scrolls down until no more content loads", enabled = c.fetchMode != FetchMode.HTTP)
+        SettingText("Click before extracting (CSS)", c.clickSelector, { set(c.copy(clickSelector = it)) }, "e.g. .load-more",
+            enabled = c.fetchMode != FetchMode.HTTP)
+        TextButton(onClick = { set(app.linkbinder.model.CrawlSettings(images = c.images)) }) { Text("Reset website settings", color = Muted) }
+    }
+}
+
+// ---------------------------------------------------------------- AI
+@Composable
+private fun AiDrawer(vm: MainViewModel) {
+    val a = vm.ai
+    Drawer("AI processing (optional)", if (a.enabled) "${a.task.label} · ${a.model.ifBlank { "no model set" }}" else "Off") {
+        SettingSwitch("Use an AI model after extracting", a.enabled, { vm.updateAi(a.copy(enabled = it)) },
+            hint = "Off: LinkBinder never contacts anything but the pages you add")
+        if (a.enabled) {
+            SettingChoice("Task", a.task, AiTask.entries, { it.label }, { vm.updateAi(a.copy(task = it)) })
+            Text(a.task.hint, color = Muted, fontSize = 12.sp)
+            if (a.task == AiTask.CUSTOM) SettingText("Instruction", a.customPrompt, { vm.updateAi(a.copy(customPrompt = it)) },
+                "e.g. Extract only dates, formulas and definitions")
+            SettingText("Server address (OpenAI-compatible)", a.baseUrl, { vm.updateAi(a.copy(baseUrl = it)) }, "http://192.168.1.5:11434/v1")
+            SettingText("Model", a.model, { vm.updateAi(a.copy(model = it)) }, "e.g. llama3.2, gpt-4o-mini, gemini-2.0-flash")
+            SettingText("API key (if the service needs one)", a.apiKey, { vm.updateAi(a.copy(apiKey = it)) }, "kept on this phone", password = true)
+            Text("Works with Ollama or LM Studio on your computer, or services like OpenRouter, Groq, OpenAI and Gemini " +
+                "(their OpenAI-compatible address). The page text is sent to that address. If it fails, the original text is kept.",
+                color = Muted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 6.dp))
+        }
+    }
+}
+
+// ---------------------------------------------------------------- results
+@Composable
+private fun ResultCard(vm: MainViewModel, r: app.linkbinder.RunResult, notify: (String) -> Unit) {
+    Panel {
+        Column(Modifier.padding(16.dp)) {
+            Text(if (r.names.size == 1) r.names[0] else "${r.names.size} files saved", fontWeight = FontWeight.SemiBold,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+            val facts = buildList {
+                add(Files.humanSize(r.sizeBytes))
+                if (r.pages > 0) add("${r.pages} pages")
+                add("%,d words".format(r.words))
+                add("~%,d AI tokens".format(r.tokens))
+            }.filter { it.isNotEmpty() }
+            Text(facts.joinToString(" · "), color = Muted, fontSize = 13.sp, style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"))
+            Text("Saved in Downloads/LinkBinder", color = Muted, fontSize = 12.sp)
+            Row(Modifier.padding(top = 10.dp)) {
+                Button(onClick = { vm.open(r.uris[0])?.let(notify) }, shape = ButtonShape, modifier = Modifier.weight(1f)) {
+                    Text(if (r.uris.size > 1) "Open first" else "Open")
+                }
+                Gap(8)
+                OutlinedButton(onClick = { vm.share(r.uris[0]) }, shape = ButtonShape, modifier = Modifier.weight(1f)) { Text("Share") }
+            }
+            if (r.names.size > 1) r.names.drop(1).take(8).forEachIndexed { i, n ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(n, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { vm.open(r.uris[i + 1])?.let(notify) }) { Text("Open") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FailuresCard(vm: MainViewModel, notify: (String) -> Unit) {
+    Panel {
+        Column(Modifier.padding(16.dp)) {
+            Text("${vm.failures.size} link${if (vm.failures.size == 1) "" else "s"} need attention", fontWeight = FontWeight.SemiBold, color = Bad)
+            vm.failures.take(12).forEach { f ->
+                Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(f.diagnosis.label, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                        Text(f.url.substringAfter("://"), color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    when (f.diagnosis) {
+                        Diagnosis.NEEDS_JS, Diagnosis.EMPTY -> TextButton(onClick = { vm.retryFailed(withJs = true)?.let(notify) }) { Text("Retry with JS") }
+                        Diagnosis.BOT_CHECK, Diagnosis.LOGIN -> TextButton(onClick = { vm.verifyUrl = f.url }) { Text(f.diagnosis.fix) }
+                        Diagnosis.RATE_LIMITED -> TextButton(onClick = { vm.retryFailed(slower = true)?.let(notify) }) { Text("Retry slower") }
+                        Diagnosis.NOT_FOUND -> {}
+                        else -> TextButton(onClick = { vm.retryFailed()?.let(notify) }) { Text("Retry") }
+                    }
+                }
+            }
+            Row(Modifier.padding(top = 8.dp)) {
+                OutlinedButton(onClick = { vm.retryFailed()?.let(notify) }, shape = ButtonShape) { Text("Retry failed (${vm.failures.size})") }
+                Gap(8)
+                TextButton(onClick = { vm.buildWithoutFailed()?.let(notify) }) { Text("Build without them") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FoundDialog(vm: MainViewModel, list: List<app.linkbinder.engine.Found>, notify: (String) -> Unit) {
+    var query by remember { mutableStateOf("") }
+    val checked = remember(list) { mutableStateOf(list.map { it.source != "page link" }.toBooleanArray()) }
+    Dialog(onDismissRequest = { vm.found = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(Modifier.fillMaxWidth(0.94f).heightIn(max = 640.dp).background(Color.White, CardShape).padding(16.dp)) {
+            Text(if (list.isEmpty()) "No links found" else "${list.size} links found", fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+            if (list.isEmpty()) {
+                Text("Nothing usable on that page, its feed or sitemap. Check the address, or try Fetching = Always render JavaScript.",
+                    color = Muted, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+                TextButton(onClick = { vm.found = null }) { Text("Close") }
+                return@Column
+            }
+            OutlinedTextField(query, { query = it }, singleLine = true, placeholder = { Text("Search", color = Muted) },
+                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
+            val shown = list.indices.filter { i ->
+                query.isBlank() || list[i].title.contains(query, true) || list[i].url.contains(query, true)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("${checked.value.count { it }} ticked", color = Muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                TextButton(onClick = { checked.value = checked.value.copyOf().also { a -> shown.forEach { a[it] = true } } }) { Text("Tick shown") }
+                TextButton(onClick = { checked.value = checked.value.copyOf().also { a -> shown.forEach { a[it] = false } } }) { Text("Untick shown") }
+            }
+            LazyColumn(Modifier.weight(1f, fill = false)) {
+                itemsIndexed(shown) { _, i ->
+                    val f = list[i]
+                    Row(Modifier.fillMaxWidth().clickable { checked.value = checked.value.copyOf().also { it[i] = !it[i] } },
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked.value[i], { v -> checked.value = checked.value.copyOf().also { it[i] = v } },
+                            colors = CheckboxDefaults.colors(checkedColor = Accent))
+                        Column(Modifier.weight(1f)) {
+                            Text(f.title, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${f.source} · ${Urls.pathQuery(f.url)}", fontSize = 11.sp, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+            Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { vm.found = null }) { Text("Cancel") }
+                Box(Modifier.weight(1f))
+                Button(onClick = { notify(vm.addFound(list.filterIndexed { i, _ -> checked.value[i] })) },
+                    enabled = checked.value.any { it }, shape = ButtonShape) {
+                    Icon(Icons.Filled.Add, null); Gap(4); Text("Add ${checked.value.count { it }}")
+                }
+            }
+        }
+    }
+}
+
+/** A visible browser page to pass a bot check or sign in; its cookies are used for the retry, then cleared. */
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun VerifyDialog(url: String, onDone: () -> Unit, onCancel: () -> Unit) {
+    Dialog(onDismissRequest = onCancel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(Modifier.fillMaxSize().background(Color.White)) {
+            Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).padding(start = 8.dp)) {
+                    Text("Verify or sign in", fontWeight = FontWeight.SemiBold)
+                    Text("Then tap Done to retry. Cookies are cleared after the run.", fontSize = 12.sp, color = Muted)
+                }
+                TextButton(onClick = onCancel) { Text("Cancel", color = Muted) }
+                Button(onClick = onDone, shape = ButtonShape) { Text("Done") }
+            }
+            Divider()
+            AndroidView(factory = { ctx ->
+                WebView(ctx).apply {
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    webViewClient = WebViewClient()
+                    loadUrl(url)
+                }
+            }, modifier = Modifier.fillMaxSize(), onRelease = { it.destroy() })
+        }
+    }
+}

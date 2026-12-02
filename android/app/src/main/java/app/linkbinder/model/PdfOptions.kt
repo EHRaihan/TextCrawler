@@ -10,6 +10,8 @@ enum class PageSize(val label: String, val widthPt: Float, val heightPt: Float) 
     B5("B5", 498.9f, 708.66f),
     BOOK_6X9("6 × 9 in (book)", 432f, 648f),
     PHONE("Phone / mobile (9 × 16)", 360f, 640f),
+    /** One long page per document (A4 width): nothing is ever split across a page break. */
+    CONTINUOUS("Continuous scroll (no page breaks)", 595.28f, 841.89f),
 }
 
 enum class Orientation(val label: String) { PORTRAIT("Portrait"), LANDSCAPE("Landscape") }
@@ -18,6 +20,7 @@ enum class MarginPreset(val label: String, val mm: Float) {
     NARROW("Narrow (12.7 mm)", 12.7f),
     NORMAL("Normal (25.4 mm)", 25.4f),
     WIDE("Wide (38 mm)", 38.1f),
+    NOTES("Wide right margin (for notes)", 18f),
     CUSTOM("Custom", 0f),
 }
 
@@ -63,6 +66,8 @@ data class PdfOptions(
     val newPagePerLink: Boolean = true,
     val showSourceUrl: Boolean = true,
     val showPartHeadings: Boolean = true,
+    /** "Captured on <date>" under each title, for archiving. */
+    val captureDate: Boolean = false,
     // Page
     val pageSize: PageSize = PageSize.A4,
     val orientation: Orientation = Orientation.PORTRAIT,
@@ -101,7 +106,7 @@ data class PdfOptions(
         put("clickableToc", clickableToc); put("bookmarks", bookmarks); put("webLinks", webLinks)
         put("customFontPath", customFontPath); put("customFontName", customFontName)
         put("newPagePerLink", newPagePerLink); put("showSourceUrl", showSourceUrl)
-        put("showPartHeadings", showPartHeadings); put("pageSize", pageSize.name)
+        put("showPartHeadings", showPartHeadings); put("captureDate", captureDate); put("pageSize", pageSize.name)
         put("orientation", orientation.name); put("margin", margin.name)
         put("customMarginMm", customMarginMm.toDouble()); put("font", font.name)
         put("fontSize", fontSize.toDouble()); put("lineSpacing", lineSpacing.toDouble())
@@ -136,6 +141,7 @@ data class PdfOptions(
                     newPagePerLink = o.optBoolean("newPagePerLink", d.newPagePerLink),
                     showSourceUrl = o.optBoolean("showSourceUrl", d.showSourceUrl),
                     showPartHeadings = o.optBoolean("showPartHeadings", d.showPartHeadings),
+                    captureDate = o.optBoolean("captureDate", d.captureDate),
                     pageSize = o.enum("pageSize", d.pageSize),
                     orientation = o.enum("orientation", d.orientation),
                     margin = o.enum("margin", d.margin),

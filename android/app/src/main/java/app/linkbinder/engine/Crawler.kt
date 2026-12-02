@@ -1,6 +1,9 @@
 package app.linkbinder.engine
 
 import app.linkbinder.model.CrawlSettings
+import app.linkbinder.model.Diagnosis
+import app.linkbinder.model.ExtractMode
+import app.linkbinder.model.ImageMode
 import app.linkbinder.model.ItemResult
 import app.linkbinder.model.Part
 import kotlinx.coroutines.CancellationException
@@ -17,15 +20,45 @@ data class LinkWarning(val url: String, val links: Int, val depth: Int, val esti
 enum class FollowDecision { FIRST_N, ALL_UP_TO_LIMIT, THIS_PAGE_ONLY, CANCEL }
 
 /** Processes the queue strictly top to bottom, auto-detecting single pages, hubs and "next" chains. */
+/** What "Test 1st link" reports before a long crawl. */
+data class Probe(val title: String, val kind: String, val words: Int, val preview: List<String>, val diagnosis: Diagnosis?,
+                 val error: String?)
+
 class Crawler(
-    private val s: CrawlSettings,
+    private val base: CrawlSettings,
     private val log: (String) -> Unit,
     private val progress: Progress,
     renderer: Renderer?,
     /** Asked when "follow every link" would open a lot of pages. Without it, only the first links are followed. */
     private val confirm: (suspend (LinkWarning) -> FollowDecision)? = null,
+    /** Saved per-site rules (selectors, filters, extract mode), by host. */
+    private val siteRules: Map<String, CrawlSettings> = emptyMap(),
+    cookies: ((String) -> String?)? = null,
+    local: ((String) -> String?)? = null,
 ) {
-    private val fetcher = Fetcher(s, log, renderer)
+    private var s = base
+    private val fetcher = Fetcher(base, log, renderer, cookies, local)
+
+    private fun opts() = ExtractOptions(
+        contentSelector = s.contentSelector, excludeSelector = s.excludeSelector,
+        images = s.images != ImageMode.TEXT, mode = s.extractMode,
+        keywords = s.keywords.split(',').map { it.trim() }.filter { it.isNotEmpty() },
+    )
+
+    private fun extract(doc: Document, excludeUrls: Set<String> = emptySet()) =
+        Extractor.extract(doc, excludeUrls = excludeUrls, log = log, opts = opts())
+
+    private fun keep(u: String) = Urls.passesFilters(u, s.onlyMatching, s.skipMatching)
+
+    /** Uses the site's saved rules (if any) for the link about to be processed. */
+    private fun useRulesFor(url: String) {
+        val rules = siteRules[Urls.hostKey(url)]
+        s = if (rules != null) {
+            log("  · Using your saved rules for ${Urls.hostKey(url)}.")
+            rules.copy(delaySec = base.delaySec, retries = base.retries, timeoutSec = base.timeoutSec, fetchMode = base.fetchMode,
+                maxPagesPerLink = base.maxPagesPerLink, respectRobots = base.respectRobots, images = base.images)
+        } else base
+    }
     private var pages = 0
     private var itemIdx = 0
     private var itemTotal = 0
@@ -44,7 +77,8 @@ class Crawler(
         log("  ⚠ $msg")
     }
 
-    suspend fun run(urls: List<String>): List<ItemResult> {
+    /** [titles]: optional title per link (same order), replacing the page's own. */
+    suspend fun run(urls: List<String>, titles: List<String> = emptyList()): List<ItemResult> {
         val results = mutableListOf<ItemResult>()
         itemTotal = urls.size
         for ((i, url) in urls.withIndex()) {
@@ -53,6 +87,7 @@ class Crawler(
             pages = 0
             rateLimitedInARow = 0
             log("[${i + 1}/${urls.size}] $url")
+            useRulesFor(url)
             report(0, null, "loading")
             val item = try {
                 process(url)
@@ -60,19 +95,29 @@ class Crawler(
                 throw e
             } catch (e: RateLimitedException) {
                 warn("${e.host} refused to send pages (HTTP 429 Too Many Requests). Wait a while, or raise the delay between requests, then try again.")
-                ItemResult(url, url, error = e.message ?: "rate limited")
+                ItemResult(url, url, error = e.message ?: "rate limited", diagnosis = Diagnosis.RATE_LIMITED)
+            } catch (e: FetchException) {
+                log("  ✗ ${e.diagnosis.label}: ${e.message}")
+                ItemResult(url, url, error = e.message ?: e.javaClass.simpleName, diagnosis = e.diagnosis)
             } catch (e: Exception) {
                 log("  ✗ Failed: ${e.message}")
-                ItemResult(url, url, error = e.message ?: e.javaClass.simpleName)
+                ItemResult(url, url, error = e.message ?: e.javaClass.simpleName, diagnosis = Diagnosis.OTHER)
             }
-            if (item.error == null) {
-                val n = item.parts.size
-                log("  ✓ “${item.title}” — $n part${if (n == 1) "" else "s"}")
-            }
+            finishItem(item, titles.getOrNull(i))
             results += item
         }
         progress(urls.size, urls.size, 0, null, "All links processed")
         return results
+    }
+
+    private fun finishItem(item: ItemResult, title: String?) {
+        if (!title.isNullOrBlank()) item.title = title.trim()
+        if (item.error == null) {
+            val n = item.parts.size
+            if (item.parts.isNotEmpty() && item.parts.all { it.blocks.isEmpty() && it.error == null }) item.diagnosis = Diagnosis.EMPTY
+            if (item.kind.isEmpty()) item.kind = if (n <= 1) "single page" else "$n parts"
+            log("  ✓ “${item.title}” — ${item.kind}")
+        }
     }
 
     private suspend fun load(url: String, visited: MutableSet<String>): Pair<Document, Extracted> {
@@ -86,12 +131,12 @@ class Crawler(
         visited += Urls.normalize(url)
         visited += Urls.normalize(page.finalUrl)
         var doc = page.doc
-        var ex = Extractor.extract(doc, s.contentSelector, log = log)
+        var ex = extract(doc)
         if (ex.textLen < MIN_USEFUL_TEXT && !page.rendered && fetcher.canRender) {
             log("  · Little text found; retrying with JavaScript rendering…")
             try {
                 val p2 = fetcher.fetch(url, forceRender = true)
-                val ex2 = Extractor.extract(p2.doc, s.contentSelector, log = log)
+                val ex2 = extract(p2.doc)
                 if (ex2.textLen > ex.textLen) {
                     visited += Urls.normalize(p2.finalUrl)
                     doc = p2.doc; ex = ex2
@@ -131,9 +176,25 @@ class Crawler(
     }
 
     private suspend fun process(url: String): ItemResult {
+        if (Threads.isRedditThread(url)) return Threads.reddit(fetcher, url, log)
         val visited = HashSet<String>()
         val (doc, ex) = load(url, visited)
-        if (s.followLinks) return processFollow(url, doc, ex, visited)
+        structured(url, doc)?.let { return it }
+        if (s.followLinks) return processFollow(url, doc, ex, visited).also { it.byline = Structured.byline(doc) }
+        return processDetected(url, doc, ex, visited).also { it.byline = Structured.byline(doc) }
+    }
+
+    /** Recipe cards (and, in outline mode, Q&A / how-to steps) straight from the page's schema.org data. */
+    private fun structured(url: String, doc: Document): ItemResult? {
+        val r = (if (s.cleanRecipes) Structured.recipe(doc, s.recipeScale) else null)
+            ?: (if (s.extractMode == ExtractMode.OUTLINE) Structured.howTo(doc) ?: Structured.faq(doc) else null)
+            ?: return null
+        log("  · ${r.kind.replaceFirstChar { it.uppercase() }} found in the page's structured data; keeping just that.")
+        return ItemResult(url, r.title, mutableListOf(Part(r.title, doc.location(), r.blocks.toMutableList())), kind = r.kind,
+            byline = Structured.byline(doc))
+    }
+
+    private suspend fun processDetected(url: String, doc: Document, ex: Extracted, visited: MutableSet<String>): ItemResult {
         val hub = Detect.detectHub(doc, s.linkSelector, log)
         val isHub = when {
             hub == null -> false
@@ -150,7 +211,7 @@ class Crawler(
     private suspend fun processFollow(url: String, doc: Document, ex: Extracted, visited: MutableSet<String>): ItemResult {
         val item = ItemResult(url, ex.title)
         item.parts += Part(ex.title, doc.location(), ex.blocks.toMutableList())
-        val first = Detect.contentLinks(doc).filter { Urls.normalize(it.first) !in visited }
+        val first = Detect.contentLinks(doc).filter { Urls.normalize(it.first) !in visited && keep(it.first) }
         log("  · Follow-every-link mode: ${first.size} link(s) in this page's content, depth ${s.followDepth}.")
         if (first.isEmpty()) return item
 
@@ -183,7 +244,7 @@ class Crawler(
                 var children: List<Pair<String, String>> = emptyList()
                 val keepGoing = loadPartOrNote(u, label, visited, item) { pu, pl ->
                     val (d, e) = load(pu, visited)
-                    if (level < s.followDepth && !stopDeeper) children = Detect.contentLinks(d).filter { Urls.normalize(it.first) !in visited }
+                    if (level < s.followDepth && !stopDeeper) children = Detect.contentLinks(d).filter { Urls.normalize(it.first) !in visited && keep(it.first) }
                     Part(e.title.ifEmpty { pl.ifEmpty { pu } }, d.location(), e.blocks.toMutableList())
                 }
                 if (!keepGoing) return false
@@ -213,7 +274,8 @@ class Crawler(
     // ------------------------------------------------------------- hub mode
     private suspend fun processHub(url: String, doc: Document, ex: Extracted, hub: Hub): ItemResult {
         val visited = hashSetOf(Urls.normalize(url), Urls.normalize(doc.location()))
-        val links = hub.links.toMutableList()
+        val links = hub.links.filter { keep(it.first) }.toMutableList()
+        if (links.size < hub.links.size) log("  · Your URL filters skipped ${hub.links.size - links.size} link(s).")
         val known = links.map { Urls.normalize(it.first) }.toMutableSet()
 
         // A long index can itself be paginated (chapters 1–50 on page 1, 51–100 on page 2…).
@@ -228,7 +290,7 @@ class Crawler(
             visited += Urls.normalize(next); visited += Urls.normalize(p.finalUrl)
             val more = Detect.detectHub(p.doc, s.linkSelector) ?: break
             var added = 0
-            for ((u, t) in more.links) if (known.add(Urls.normalize(u))) { links += u to t; added++ }
+            for ((u, t) in more.links) if (keep(u) && known.add(Urls.normalize(u))) { links += u to t; added++ }
             if (added == 0) break
             indexDoc = p.doc; indexPages++
         }
@@ -237,7 +299,7 @@ class Crawler(
         if (links.size > s.maxPagesPerLink)
             warn("This index lists ${links.size} parts but “Max pages per link” is ${s.maxPagesPerLink}; only the first ones will be included.")
         val item = ItemResult(url, ex.title)
-        val intro = if (s.contentSelector.isBlank()) Extractor.extract(doc, excludeUrls = known) else ex
+        val intro = if (s.contentSelector.isBlank()) extract(doc, known) else ex
         if (intro.textLen >= HUB_INTRO_MIN_TEXT) item.parts += Part(ex.title, doc.location(), intro.blocks.toMutableList(), isIntro = true)
 
         for ((j, link) in links.withIndex()) {
@@ -250,6 +312,7 @@ class Crawler(
             val keepGoing = loadPartOrNote(u, label, visited, item) { pu, pl -> loadPart(pu, pl, visited, known) }
             if (!keepGoing) break
         }
+        item.kind = "index of ${links.size} parts"
         return item
     }
 
@@ -303,9 +366,93 @@ class Crawler(
             item.parts += Part(e2.title, d2.location(), e2.blocks.toMutableList())
         }
         if (item.parts.size == 1) log("  · Single page (no sub-parts or next-page links found).")
-        else item.title = Detect.stripPartSuffix(item.title)
+        else { item.title = Detect.stripPartSuffix(item.title); item.kind = "chain of ${item.parts.size} pages" }
         return item
     }
+
+    // ------------------------------------------------------------- test, update, retry
+    /** Reads only the first page and says what a full run would do (no parts are fetched). */
+    suspend fun probe(url: String): Probe {
+        useRulesFor(url)
+        return try {
+            if (Threads.isRedditThread(url)) {
+                val item = Threads.reddit(fetcher, url, log)
+                val text = item.parts.flatMap { it.blocks }.map { Extractor.plain(it.html) }
+                return Probe(item.title, item.kind, text.sumOf { words(it) }, text.take(3), null, null)
+            }
+            val (doc, ex) = load(url, HashSet())
+            structured(url, doc)?.let { item ->
+                val text = item.parts.flatMap { it.blocks }.map { Extractor.plain(it.html) }
+                return Probe(item.title, item.kind, text.sumOf { words(it) }, text.take(3), null, null)
+            }
+            val hub = Detect.detectHub(doc, s.linkSelector)
+            val next = Detect.findNext(doc, s.nextSelector, hashSetOf(Urls.normalize(url)), emptySet(), ex.title)
+            val kind = when {
+                s.followLinks -> "follows ${Detect.contentLinks(doc).count { keep(it.first) }} links on the page"
+                hub != null && !hub.selfListed && (ex.textLen < CONTENT_PAGE_MIN_TEXT || (hub.links.size > 3 && hub.partWords)) ->
+                    "index of ${hub.links.count { keep(it.first) }} parts"
+                next != null -> "first page of a chain (next: ${Urls.pathQuery(next)})"
+                else -> "single page"
+            }
+            val text = ex.blocks.filter { it.kind != app.linkbinder.model.Block.Kind.IMG }.map { Extractor.plain(it.html) }
+            val total = text.sumOf { words(it) }
+            Probe(ex.title, kind, total, text.filter { it.isNotBlank() }.take(3),
+                if (total < 30) Diagnosis.EMPTY else null, null)
+        } catch (e: FetchException) {
+            Probe(url, "", 0, emptyList(), e.diagnosis, e.message)
+        }
+    }
+
+    /**
+     * New chapters of a series built before: re-reads the index (or follows "next" from the last part) and returns
+     * only the parts that weren't in [old].
+     */
+    suspend fun update(old: ItemResult): List<Part> {
+        useRulesFor(old.url)
+        itemTotal = 1; itemIdx = 0; pages = 0
+        val known = old.parts.map { Urls.normalize(it.url) }.toHashSet()
+        val visited = HashSet<String>(known)
+        val fresh = mutableListOf<Part>()
+        val (doc, ex) = load(old.url, visited)
+        val hub = Detect.detectHub(doc, s.linkSelector, log)
+        if (hub != null && !hub.selfListed && old.parts.size > 1 && (ex.textLen < CONTENT_PAGE_MIN_TEXT || hub.partWords)) {
+            val hubLinks = hub.links.map { Urls.normalize(it.first) }.toSet()
+            val tmp = ItemResult(old.url, old.title)
+            for ((u, label) in hub.links) {
+                if (Urls.normalize(u) in known || !keep(u)) continue
+                if (!budgetLeft()) break
+                report(fresh.size, null, "new part ${fresh.size + 1}")
+                log("  → New: ${label.ifEmpty { u }}")
+                if (!loadPartOrNote(u, label, visited, tmp) { pu, pl -> loadPart(pu, pl, visited, hubLinks) }) break
+            }
+            fresh += tmp.parts
+        } else {
+            // A chain: continue from the last part we have.
+            val lastUrl = old.parts.lastOrNull()?.url ?: old.url
+            var cur = if (Urls.normalize(lastUrl) == Urls.normalize(old.url)) doc else load(lastUrl, visited).first
+            var curTitle = cur.title()
+            while (budgetLeft()) {
+                currentCoroutineContext().ensureActive()
+                val next = Detect.findNext(cur, s.nextSelector, visited, emptySet(), curTitle, log) ?: break
+                log("  → New: $next")
+                report(fresh.size, null, "new part ${fresh.size + 1}")
+                val (d2, e2) = load(next, visited)
+                fresh += Part(e2.title, d2.location(), e2.blocks.toMutableList())
+                cur = d2; curTitle = e2.title
+            }
+        }
+        log("  · ${fresh.size} new part(s).")
+        return fresh
+    }
+
+    /** Fetches one page again (a part that failed before). */
+    suspend fun refetchPart(part: Part): Part {
+        useRulesFor(part.url)
+        val (d, e) = load(part.url, HashSet())
+        return Part(part.title.ifEmpty { e.title }, d.location(), e.blocks.toMutableList())
+    }
+
+    private fun words(t: String) = t.split(Regex("\\s+")).count { it.isNotBlank() }
 
     companion object {
         const val MIN_USEFUL_TEXT = 200

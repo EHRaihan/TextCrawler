@@ -4,6 +4,9 @@ import android.content.Context
 import app.linkbinder.model.PdfOptions
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
+import com.tom_roush.pdfbox.pdmodel.graphics.image.JPEGFactory
+import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject
 import com.tom_roush.pdfbox.pdmodel.PageMode
 import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
 import com.tom_roush.pdfbox.pdmodel.encryption.AccessPermission
@@ -21,9 +24,21 @@ import java.util.Calendar
 
 /** Adds what Android's PdfDocument can't: clickable contents, bookmarks, metadata and AES-256 protection. */
 object PdfFinisher {
-    fun finish(context: Context, built: BuiltPdf, o: PdfOptions, out: OutputStream) {
+    /** [images]: JPEG bytes by image URL (already downscaled / greyscaled), drawn where the layout left room. */
+    fun finish(context: Context, built: BuiltPdf, o: PdfOptions, out: OutputStream, images: Map<String, ByteArray> = emptyMap()) {
         PDFBoxResourceLoader.init(context.applicationContext)
         PDDocument.load(built.bytes).use { doc ->
+            val xobjects = HashMap<String, PDImageXObject>()
+            for (img in built.images) {
+                if (img.page !in 0 until doc.numberOfPages) continue
+                val bytes = images[img.url] ?: continue
+                val x = xobjects[img.url]
+                    ?: (try { JPEGFactory.createFromByteArray(doc, bytes) } catch (e: Exception) { null })?.also { xobjects[img.url] = it }
+                    ?: continue
+                PDPageContentStream(doc, doc.getPage(img.page), PDPageContentStream.AppendMode.APPEND, true, true).use { cs ->
+                    cs.drawImage(x, img.left, img.bottom, img.width, img.height)
+                }
+            }
             doc.documentInformation.apply {
                 title = built.title
                 if (o.author.isNotBlank()) author = o.author

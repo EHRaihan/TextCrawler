@@ -19,7 +19,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -37,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.linkbinder.MainViewModel
 import app.linkbinder.platform.HistoryEntry
+import app.linkbinder.platform.OutputFormat
 import java.text.DateFormat
 import java.util.Date
 
@@ -81,6 +88,8 @@ fun HistoryScreen(vm: MainViewModel, notify: (String) -> Unit) {
 private fun HistoryCard(vm: MainViewModel, e: HistoryEntry, notify: (String) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     var confirmDeletePdf by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
+    var askUpdate by remember { mutableStateOf(false) }
     val exists = remember(e.pdfUri) { vm.pdfExists(e) }
     val color = when (e.status) {
         HistoryEntry.Status.DONE -> Good; HistoryEntry.Status.FAILED -> Bad; HistoryEntry.Status.CANCELLED -> Muted
@@ -96,8 +105,8 @@ private fun HistoryCard(vm: MainViewModel, e: HistoryEntry, notify: (String) -> 
             }
             Text(
                 "${DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(e.time))} · " +
-                    "${e.links.size} link${if (e.links.size == 1) "" else "s"} · ${e.message}" +
-                    if (e.status == HistoryEntry.Status.DONE && !exists) " · PDF deleted" else "",
+                    "${e.format} · ${e.links.size} link${if (e.links.size == 1) "" else "s"} · ${e.message}" +
+                    if (e.status == HistoryEntry.Status.DONE && !exists) " · file deleted" else "",
                 color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp),
             )
             if (expanded) {
@@ -121,19 +130,43 @@ private fun HistoryCard(vm: MainViewModel, e: HistoryEntry, notify: (String) -> 
                 val uri = Uri.parse(e.pdfUri)
                 TextButton(onClick = { vm.open(uri)?.let(notify) }) { Text("Open") }
                 TextButton(onClick = { vm.share(uri) }) { Text("Share") }
-                TextButton(onClick = { confirmDeletePdf = true }) { Text("Delete PDF", color = Muted) }
+                TextButton(onClick = { confirmDeletePdf = true }) { Text("Delete file", color = Muted) }
             }
             Box(Modifier.weight(1f))
-            TextButton(onClick = { vm.deleteHistory(e.id) }) { Text("Remove", color = Bad) }
+            Box {
+                IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "More", tint = Muted) }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = Color.White) {
+                    if (vm.hasCache(e)) {
+                        if (e.series) DropdownMenuItem(text = { Text("Check for new chapters") }, onClick = { menu = false; askUpdate = true })
+                        OutputFormat.entries.forEach { f ->
+                            DropdownMenuItem(text = { Text("Rebuild as ${f.label}") }, onClick = {
+                                menu = false; vm.rebuild(e, f)?.let(notify) ?: notify("Rebuilding — see the Build tab")
+                            })
+                        }
+                    }
+                    DropdownMenuItem(text = { Text("Remove from history", color = Bad) }, onClick = { menu = false; vm.deleteHistory(e.id) })
+                }
+            }
         }
     }
 
+    if (askUpdate) AlertDialog(
+        onDismissRequest = { askUpdate = false },
+        title = { Text("Check for new chapters") },
+        text = { Text("LinkBinder re-reads the series and adds only chapters that are new since this build. Which file do you want?") },
+        confirmButton = { TextButton(onClick = { askUpdate = false; vm.updateSeries(e, newOnly = false)?.let(notify) ?: notify("Checking — see the Build tab") }) {
+            Text("Full updated book") } },
+        dismissButton = { TextButton(onClick = { askUpdate = false; vm.updateSeries(e, newOnly = true)?.let(notify) ?: notify("Checking — see the Build tab") }) {
+            Text("New chapters only") } },
+        containerColor = Color.White,
+    )
+
     if (confirmDeletePdf) AlertDialog(
         onDismissRequest = { confirmDeletePdf = false },
-        title = { Text("Delete this PDF?") },
-        text = { Text("${e.fileName ?: "The file"} will be permanently deleted from Downloads/LinkBinder.") },
+        title = { Text("Delete the file?") },
+        text = { Text("${e.fileName ?: "The file"}${if (e.files.size > 1) " and ${e.files.size - 1} more" else ""} will be permanently deleted from Downloads/LinkBinder.") },
         confirmButton = { TextButton(onClick = {
-            notify(if (vm.deletePdf(e)) "PDF deleted" else "Couldn't delete it — remove it from your Downloads app")
+            notify(if (vm.deletePdf(e)) "Deleted" else "Couldn't delete it — remove it from your Downloads app")
             confirmDeletePdf = false
         }) { Text("Delete", color = Bad) } },
         dismissButton = { TextButton(onClick = { confirmDeletePdf = false }) { Text("Cancel") } },

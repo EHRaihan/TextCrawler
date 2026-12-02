@@ -97,6 +97,8 @@ fun OptionsScreen(vm: MainViewModel, notify: (String) -> Unit) {
                 SettingSwitch("Show part headings", o.showPartHeadings, { set(o.copy(showPartHeadings = it)) },
                     hint = "“Chapter 1”, “Part 2”… between parts")
                 SettingSwitch("Show source link under each title", o.showSourceUrl, { set(o.copy(showSourceUrl = it)) })
+                SettingSwitch("Show capture date", o.captureDate, { set(o.copy(captureDate = it)) },
+                    hint = "“Captured 2 December 2026” under each title, for archiving")
             }
         }
         item {

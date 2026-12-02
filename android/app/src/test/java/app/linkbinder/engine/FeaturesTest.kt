@@ -1,0 +1,227 @@
+package app.linkbinder.engine
+
+import app.linkbinder.export.EpubExporter
+import app.linkbinder.export.ExportMeta
+import app.linkbinder.export.MarkdownExporter
+import app.linkbinder.model.Block
+import app.linkbinder.model.Diagnosis
+import app.linkbinder.model.ExtractMode
+import app.linkbinder.model.ItemResult
+import app.linkbinder.model.Part
+import org.jsoup.Jsoup
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.util.zip.ZipInputStream
+
+class FeaturesTest {
+    private val filler = "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore. "
+
+    // ------------------------------------------------------------ JSON
+    @Test fun miniJson() {
+        val v = MiniJson.obj(MiniJson.parse("""{"a": [1, 2.5, "x\"y", true, null], "b": {"c": "é"}}"""))!!
+        assertEquals(listOf(1.0, 2.5, "x\"y", true, null), v["a"])
+        assertEquals("é", MiniJson.obj(v["b"])!!["c"])
+        assertNull(MiniJson.parse("{broken"))
+    }
+
+    // ------------------------------------------------------------ recipes
+    private val recipePage = """<html><head><title>Best Pancakes | Food Blog</title>
+        <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebPage","name":"x"},
+        {"@type":"Recipe","name":"Fluffy Pancakes","prepTime":"PT10M","cookTime":"PT1H15M","recipeYield":["4","4 servings"],
+         "recipeIngredient":["1 ½ cups flour","2 eggs","1/2 cup milk","Pinch of salt"],
+         "recipeInstructions":[{"@type":"HowToSection","name":"Batter","itemListElement":[{"@type":"HowToStep","text":"Mix it."}]},
+           {"@type":"HowToStep","text":"Fry it."}],
+         "nutrition":{"@type":"NutritionInformation","calories":"250 kcal"}}]}</script></head>
+        <body><article><p>${filler.repeat(20)} My grandmother's story…</p></article></body></html>"""
+
+    @Test fun recipeCardFromJsonLd() {
+        val r = Structured.recipe(Jsoup.parse(recipePage, "https://blog.example/pancakes"))
+        assertNotNull(r)
+        assertEquals("Fluffy Pancakes", r!!.title)
+        val text = r.blocks.joinToString("\n") { "${it.kind}|${it.marker}|${Extractor.plain(it.html)}" }
+        assertTrue(text, "Prep 10 min" in text && "Cook 1 h 15 min" in text && "Makes 4 servings" in text)
+        assertTrue(text, "LI|☐|1 ½ cups flour" in text)
+        assertTrue(text, "H||Batter" in text && "LI|1.|Mix it." in text && "LI|2.|Fry it." in text)
+        assertTrue(text, "Calories: 250 kcal" in text)
+        assertFalse(text, "grandmother" in text)
+    }
+
+    @Test fun recipeScaling() {
+        assertEquals("3 cups flour", Structured.scaleIngredient("1 ½ cups flour", 2.0))
+        assertEquals("¼ cup milk", Structured.scaleIngredient("1/2 cup milk", 0.5))
+        assertEquals("6 eggs", Structured.scaleIngredient("2 eggs", 3.0))
+        assertEquals("Pinch of salt", Structured.scaleIngredient("Pinch of salt", 2.0))
+        assertEquals("4–6 apples", Structured.scaleIngredient("2-3 apples", 2.0))
+        val r = Structured.recipe(Jsoup.parse(recipePage), 2.0)!!
+        assertTrue(r.blocks.any { Extractor.plain(it.html) == "3 cups flour" })
+    }
+
+    @Test fun faqAndHowTo() {
+        val faq = Jsoup.parse("""<script type="application/ld+json">{"@type":"FAQPage","mainEntity":[
+            {"@type":"Question","name":"What is it?","acceptedAnswer":{"@type":"Answer","text":"<p>A thing.</p>"}},
+            {"@type":"Question","name":"Why?","acceptedAnswer":{"@type":"Answer","text":"Because."}}]}</script>""")
+        val f = Structured.faq(faq)!!
+        assertEquals(listOf("What is it?", "A thing.", "Why?", "Because."), f.blocks.map { Extractor.plain(it.html) })
+        val how = Jsoup.parse("""<script type="application/ld+json">{"@type":"HowTo","name":"Fix a tap","totalTime":"PT30M",
+            "tool":[{"@type":"HowToTool","name":"Wrench"}],"step":[{"@type":"HowToStep","text":"Close the valve."},
+            {"@type":"HowToStep","text":"Open the tap."}]}</script>""")
+        val h = Structured.howTo(how)!!
+        assertTrue(h.blocks.any { Extractor.plain(it.html) == "Wrench" })
+        assertTrue(h.blocks.any { it.marker == "2." && Extractor.plain(it.html) == "Open the tap." })
+    }
+
+    @Test fun byline() {
+        val d = Jsoup.parse("""<script type="application/ld+json">{"@type":"NewsArticle","author":[{"@type":"Person","name":"Jane Doe"}],
+            "datePublished":"2024-03-01T10:00:00Z"}</script>""")
+        assertEquals("By Jane Doe · 2024-03-01", Structured.byline(d))
+    }
+
+    // ------------------------------------------------------------ extract modes & page fixes
+    private val docPage = """<html><body><article><h1>Guide</h1>
+        <h2>Install</h2><p>$filler To install, run the installer.</p><pre><code>npm install thing
+  --save</code></pre>
+        <h2>Config</h2><p><b>Key point:</b> $filler config lives in a file.</p><ul><li>First tip</li><li>Second tip</li></ul>
+        <h2>History</h2><p>$filler ${filler}Long story about the project.</p>
+        <figure><img data-src="/img/diagram.png" src="data:image/gif;base64,AAA" width="600" height="400" alt="Diagram">
+        <figcaption>How it works</figcaption></figure>
+        <img src="/icons/logo.png" alt="logo">
+        <div style="position: fixed; top:0">COOKIE BANNER accept</div>
+        <div class="author-note">AUTHOR NOTE please vote</div>
+        </article></body></html>"""
+
+    @Test fun codeOnlyMode() {
+        val d = Jsoup.parse(docPage, "https://docs.example/guide")
+        val b = Extractor.extract(d, opts = ExtractOptions(mode = ExtractMode.CODE)).blocks
+        assertEquals(listOf(Block.Kind.H, Block.Kind.PRE), b.map { it.kind })
+        assertEquals("Install", Extractor.plain(b[0].html))
+        assertTrue(Extractor.plain(b[1].html).contains("  --save"))   // indentation kept
+    }
+
+    @Test fun outlineAndKeywordModes() {
+        val d = Jsoup.parse(docPage, "https://docs.example/guide")
+        val outline = Extractor.extract(d, opts = ExtractOptions(mode = ExtractMode.OUTLINE)).blocks
+        assertTrue(outline.all { it.kind in setOf(Block.Kind.H, Block.Kind.LI, Block.Kind.P) })
+        assertTrue(outline.any { it.html.startsWith("<b>Key point") })
+        assertFalse(outline.any { "Long story" in it.html })
+        val kw = Extractor.extract(d, opts = ExtractOptions(mode = ExtractMode.KEYWORDS, keywords = listOf("config"))).blocks
+        assertEquals("Config", Extractor.plain(kw.first().html))
+        assertFalse(kw.any { "installer" in it.html })
+    }
+
+    @Test fun imagesLazyLoadCaptionsAndCleanup() {
+        val d = Jsoup.parse(docPage, "https://docs.example/guide")
+        val b = Extractor.extract(d, opts = ExtractOptions(images = true, excludeSelector = ".author-note")).blocks
+        val img = b.filter { it.kind == Block.Kind.IMG }
+        assertEquals(listOf("https://docs.example/img/diagram.png"), img.map { it.html })   // lazy src used, logo skipped
+        val i = b.indexOf(img[0])
+        assertEquals(Block.Kind.CAPTION, b[i + 1].kind)
+        val all = b.joinToString(" ") { it.html }
+        assertFalse(all, "COOKIE BANNER" in all)
+        assertFalse(all, "AUTHOR NOTE" in all)
+        // Without images, none come through.
+        assertTrue(Extractor.extract(d).blocks.none { it.kind == Block.Kind.IMG })
+    }
+
+    // ------------------------------------------------------------ filters, diagnostics
+    @Test fun urlFilters() {
+        assertTrue(Urls.passesFilters("https://s.com/docs/a", "/docs/*", ""))
+        assertFalse(Urls.passesFilters("https://s.com/blog/a", "/docs/*", ""))
+        assertFalse(Urls.passesFilters("https://s.com/docs/tag/x", "/docs/", "*/tag/*"))
+        assertTrue(Urls.passesFilters("https://s.com/x", "", ""))
+        assertFalse(Urls.passesFilters("https://s.com/author/me", "", "/author/, /tag/"))
+    }
+
+    @Test fun diagnostics() {
+        assertEquals(Diagnosis.BOT_CHECK, Fetcher.diagnose(403, "<title>Just a moment...</title><div id=cf-chl-widget>"))
+        assertEquals(Diagnosis.LOGIN, Fetcher.diagnose(401, ""))
+        assertEquals(Diagnosis.LOGIN, Fetcher.diagnose(403, "<form><input type=\"password\"></form>"))
+        assertEquals(Diagnosis.NEEDS_JS, Fetcher.diagnose(403, "<noscript>Please enable JavaScript</noscript>"))
+        assertEquals(Diagnosis.NOT_FOUND, Fetcher.diagnose(404, "missing"))
+        assertEquals(Diagnosis.RATE_LIMITED, Fetcher.diagnose(429, ""))
+        assertTrue(Fetcher.looksJsDependent(Jsoup.parse("<body><noscript>You need to enable JavaScript to run this app.</noscript><div id=root></div></body>")))
+    }
+
+    // ------------------------------------------------------------ discovery parsers
+    @Test fun feedAndSitemapParsing() {
+        val disc = Discover(Fetcher(app.linkbinder.model.CrawlSettings(), {}, null))
+        val rss = disc.parseFeed("""<rss><channel><item><title>One</title><link>https://b.com/1</link></item>
+            <item><title>Two</title><guid>https://b.com/2</guid></item></channel></rss>""")
+        assertEquals(listOf("https://b.com/1" to "One", "https://b.com/2" to "Two"), rss)
+        val atom = disc.parseFeed("""<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>A</title>
+            <link rel="alternate" href="https://b.com/a"/></entry></feed>""")
+        assertEquals(listOf("https://b.com/a" to "A"), atom)
+        val (children, pages) = disc.parseSitemap("""<sitemapindex><sitemap><loc>https://b.com/s1.xml</loc></sitemap></sitemapindex>""")
+        assertEquals(listOf("https://b.com/s1.xml"), children); assertTrue(pages.isEmpty())
+        val (_, p2) = disc.parseSitemap("""<urlset><url><loc>https://b.com/docs/x</loc></url><url><loc>https://b.com/y</loc></url></urlset>""")
+        assertEquals(listOf("https://b.com/docs/x", "https://b.com/y"), p2.map { it.first })
+    }
+
+    // ------------------------------------------------------------ Reddit
+    @Test fun redditThreadKeepsNesting() {
+        assertTrue(Threads.isRedditThread("https://www.reddit.com/r/kotlin/comments/abc123/some_title/"))
+        assertFalse(Threads.isRedditThread("https://www.reddit.com/r/kotlin/"))
+        val json = """[{"data":{"children":[{"kind":"t3","data":{"title":"Why Kotlin?","author":"op","subreddit":"kotlin",
+            "created_utc":1700000000.0,"score":42,"selftext":"I **really** wonder.\n\nSecond para."}}]}},
+            {"data":{"children":[{"kind":"t1","data":{"author":"alice","body":"Top reply","created_utc":1700000100.0,"score":5,
+              "replies":{"data":{"children":[{"kind":"t1","data":{"author":"bob","body":"Nested [link](https://x.com)","created_utc":1700000200.0,
+              "score":1,"replies":""}}]}}}},{"kind":"more","data":{}}]}}]"""
+        val item = Threads.fromJson(json, "https://www.reddit.com/r/kotlin/comments/abc123")!!
+        assertEquals("Why Kotlin?", item.title)
+        val blocks = item.parts[0].blocks
+        assertTrue(blocks.any { it.html == "I <b>really</b> wonder." })
+        val comments = blocks.filter { it.kind == Block.Kind.COMMENT }
+        assertEquals(listOf(0, 1), comments.map { it.level })
+        assertTrue(comments[0].marker.startsWith("u/alice · "))
+        assertTrue(comments[1].html.contains("<a href=\"https://x.com\">link</a>"))
+    }
+
+    // ------------------------------------------------------------ exports
+    private val items = listOf(
+        ItemResult("https://site.com/a", "Chapter A", mutableListOf(Part("Chapter A", "https://site.com/a", mutableListOf(
+            Block(Block.Kind.P, "Hello <b>bold</b> &amp; <a href=\"https://site.com/b\">to B</a>."),
+            Block(Block.Kind.H, "Sub", 2), Block(Block.Kind.LI, "one", marker = "•"), Block(Block.Kind.LI, "1 cup", marker = "☐"),
+            Block(Block.Kind.PRE, "x &lt; 1\n  y"), Block(Block.Kind.IMG, "https://site.com/i.jpg", marker = "pic"),
+        )))),
+        ItemResult("https://site.com/b", "Chapter B", mutableListOf(
+            Part("Part 1", "https://site.com/b", mutableListOf(Block(Block.Kind.P, "Bee."))),
+            Part("Part 2", "https://site.com/b?p=2", mutableListOf(Block(Block.Kind.COMMENT, "hi", 1, "u/x · now"))),
+        )),
+    )
+
+    @Test fun markdownExport() {
+        val md = MarkdownExporter.single(items, ExportMeta("My Book"))
+        assertTrue(md, md.startsWith("---\ntitle: \"My Book\""))
+        assertTrue(md, "Hello **bold** & [to B](https://site.com/b)." in md)
+        assertTrue(md, "- [ ] 1 cup" in md && "```\nx < 1\n  y\n```" in md)
+        assertTrue(md, "### Part 1" in md && ">> **u/x · now**" in md)
+        val split = MarkdownExporter.perItem(items, ExportMeta("My Book"))
+        assertEquals(listOf("01-chapter-a.md", "02-chapter-b.md"), split.map { it.first })
+        assertTrue(split[0].second.contains("source_url: https://site.com/a"))
+    }
+
+    @Test fun epubExportIsValidZip() {
+        val img = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 1, 2, 3)
+        val bytes = EpubExporter.bytes(items, ExportMeta("My Book", "Me"), mapOf("https://site.com/i.jpg" to img))
+        val names = mutableListOf<String>()
+        val texts = HashMap<String, String>()
+        ZipInputStream(ByteArrayInputStream(bytes)).use { z ->
+            while (true) { val e = z.nextEntry ?: break; names += e.name; texts[e.name] = z.readBytes().toString(Charsets.UTF_8) }
+        }
+        assertEquals("mimetype", names.first())
+        assertEquals("application/epub+zip", texts["mimetype"])
+        assertTrue(names.containsAll(listOf("META-INF/container.xml", "OEBPS/content.opf", "OEBPS/nav.xhtml",
+            "OEBPS/chap_1.xhtml", "OEBPS/chap_2.xhtml", "OEBPS/images/img_001.jpg")))
+        val c1 = texts["OEBPS/chap_1.xhtml"]!!
+        // A link to another chapter of the book becomes an internal link.
+        assertTrue(c1, "<a href=\"chap_2.xhtml\">to B</a>" in c1)
+        assertTrue(c1, "<img src=\"images/img_001.jpg\"" in c1)
+        // Well-formed XML (parse strictly).
+        javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(ByteArrayInputStream(c1.toByteArray()))
+        javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(ByteArrayInputStream(texts["OEBPS/content.opf"]!!.toByteArray()))
+    }
+}

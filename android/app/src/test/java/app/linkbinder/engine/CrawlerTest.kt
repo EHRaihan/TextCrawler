@@ -131,7 +131,7 @@ class CrawlerTest {
     @Test
     fun crawlsQueueInOrderWithAllStructures() = runBlocking {
         val logs = mutableListOf<String>()
-        val crawler = Crawler(CrawlSettings(delaySec = 0.0, retries = 1, timeoutSec = 10, renderJs = false),
+        val crawler = Crawler(CrawlSettings(delaySec = 0.0, retries = 1, timeoutSec = 10, fetchMode = app.linkbinder.model.FetchMode.HTTP),
             { logs += it }, { _, _, _, _, _ -> }, null)
         val items = crawler.run(listOf("$base/serial/part-1.html", "$base/single.html", "$base/story/index.html"))
         println(logs.joinToString("\n"))
@@ -161,10 +161,10 @@ class CrawlerTest {
 
     @Test
     fun customSelectorsCssAndXPath() = runBlocking {
-        val css = Crawler(CrawlSettings(delaySec = 0.0, renderJs = false, linkSelector = "ol.chapters a"),
+        val css = Crawler(CrawlSettings(delaySec = 0.0, fetchMode = app.linkbinder.model.FetchMode.HTTP, linkSelector = "ol.chapters a"),
             {}, { _, _, _, _, _ -> }, null).run(listOf("$base/story/index.html"))
         assertEquals(3, css[0].parts.size)
-        val xp = Crawler(CrawlSettings(delaySec = 0.0, renderJs = false, contentSelector = "//article"),
+        val xp = Crawler(CrawlSettings(delaySec = 0.0, fetchMode = app.linkbinder.model.FetchMode.HTTP, contentSelector = "//article"),
             {}, { _, _, _, _, _ -> }, null).run(listOf("$base/single.html"))
         assertTrue(text(xp[0]).contains("ESSAY paragraph 1"))
     }
@@ -184,7 +184,7 @@ class CrawlerTest {
 
     private fun crawler(s: CrawlSettings, logs: MutableList<String> = mutableListOf(),
                         confirm: (suspend (LinkWarning) -> FollowDecision)? = null) =
-        Crawler(s.copy(delaySec = 0.0, retries = 0, timeoutSec = 10, renderJs = false), { logs += it },
+        Crawler(s.copy(delaySec = 0.0, retries = 0, timeoutSec = 10, fetchMode = app.linkbinder.model.FetchMode.HTTP), { logs += it },
             { _, _, _, _, _ -> }, null, confirm)
 
     @Test

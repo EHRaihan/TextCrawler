@@ -61,6 +61,32 @@ object Urls {
         return t
     }
 
+    /** "https://example.com:8080" for any URL on that site. */
+    fun origin(u: String): String {
+        val url = parse(u) ?: return u
+        return "${url.protocol}://${url.host}${if (url.port != -1) ":${url.port}" else ""}"
+    }
+
+    private fun patterns(list: String): List<Regex> = list.split(',', '\n').map { it.trim() }.filter { it.isNotEmpty() }.map { p ->
+        if ('*' in p) Regex(p.split('*').joinToString(".*") { Regex.escape(it) }, RegexOption.IGNORE_CASE)
+        else Regex(Regex.escape(p), RegexOption.IGNORE_CASE)
+    }
+
+    /**
+     * Crawl boundaries: a discovered link must match one of [only] (if any) and none of [skip]. Patterns are
+     * comma-separated substrings, or globs where an asterisk matches anything (for example /docs/ followed by an asterisk).
+     */
+    fun passesFilters(u: String, only: String, skip: String): Boolean {
+        if (only.isBlank() && skip.isBlank()) return true
+        val target = pathQuery(u).ifEmpty { "/" }
+        val full = u
+        fun hit(r: Regex) = r.containsMatchIn(target) || r.containsMatchIn(full) ||
+            (r.pattern.startsWith(".*") || r.pattern.endsWith(".*")) && r.matches(target)
+        val o = patterns(only)
+        if (o.isNotEmpty() && o.none(::hit)) return false
+        return patterns(skip).none(::hit)
+    }
+
     // ------------------------------------------------------------ pasted text -> links
     private val SCHEME_URL = Regex("https?://[^\\s<>\"'`\\[\\]{}|\\\\^]+", RegexOption.IGNORE_CASE)
     private val BARE_DOMAIN = Regex("^(?:www\\.)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*" +

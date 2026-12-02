@@ -1,6 +1,7 @@
 package app.linkbinder.engine
 
 import app.linkbinder.model.Block
+import app.linkbinder.model.ExtractMode
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.Node
@@ -8,8 +9,17 @@ import org.jsoup.nodes.TextNode
 import java.util.IdentityHashMap
 import kotlin.math.min
 
+/** What to keep from a page, beyond the automatic main-content detection. */
+data class ExtractOptions(
+    val contentSelector: String = "",
+    val excludeSelector: String = "",
+    val images: Boolean = false,
+    val mode: ExtractMode = ExtractMode.FULL,
+    val keywords: List<String> = emptyList(),
+)
+
 data class Extracted(val title: String, val blocks: List<Block>) {
-    val textLen: Int get() = blocks.sumOf { Extractor.plain(it.html).length }
+    val textLen: Int get() = blocks.sumOf { if (it.kind == Block.Kind.IMG) 0 else Extractor.plain(it.html).length }
 }
 
 /** Main-content detection, noise removal and conversion to formatted blocks. */
@@ -212,6 +222,7 @@ object Extractor {
     // ------------------------------------------------------------ blocks
     private class Builder(private val base: String) {
         val blocks = mutableListOf<Block>()
+        private val pendingImages = mutableListOf<Block>()
         var listDepth = 0
         var pendingMarker = ""
 
@@ -220,6 +231,7 @@ object Extractor {
             is Element -> {
                 val name = node.tagName()
                 if (name == "br") (if (soft) SOFT_BR else BR).toString()
+                else if (name == IMG_TAG) { pendingImages += imageBlock(node); "" }
                 else {
                     val mark = INLINE[name]
                     val inner = node.childNodes().joinToString("") { inline(it, soft || mark != null) }
@@ -236,8 +248,12 @@ object Extractor {
             else -> ""
         }
 
+        private fun imageBlock(e: Element) = Block(Block.Kind.IMG, e.attr("src"), marker = e.attr("alt").trim().take(300))
+
+        private fun flushImages() { blocks += pendingImages; pendingImages.clear() }
+
         fun flush(buf: StringBuilder, kind: Block.Kind) {
-            if (buf.isEmpty()) return
+            if (buf.isEmpty()) { flushImages(); return }
             val raw = WS.replace(buf.toString(), " ")
             buf.setLength(0)
             val chunks = raw.split(Regex("(?:\\s*$BR\\s*){2,}"))
@@ -249,6 +265,7 @@ object Extractor {
                 if (kind == Block.Kind.LI) { marker = pendingMarker; pendingMarker = "" }
                 blocks += Block(kind, text, maxOf(0, listDepth - 1), marker)
             }
+            flushImages()
         }
 
         fun walk(node: Element, kind: Block.Kind) {
@@ -260,6 +277,7 @@ object Extractor {
                         val name = child.tagName()
                         when {
                             name == "br" -> buf.append(BR)
+                            name == IMG_TAG -> { flush(buf, kind); blocks += imageBlock(child) }
                             name in BLOCK_TAGS -> { flush(buf, kind); block(child, kind) }
                             else -> buf.append(inline(child))
                         }
@@ -290,6 +308,11 @@ object Extractor {
                 }
                 "li" -> { if (pendingMarker.isEmpty()) pendingMarker = "•"; walk(tag, Block.Kind.LI) }
                 "blockquote" -> walk(tag, Block.Kind.QUOTE)
+                "figcaption" -> walk(tag, Block.Kind.CAPTION)
+                "summary" -> {
+                    val text = WS.replace(inline(tag, true).replace(SOFT_BR, ' '), " ").trim()
+                    if (plain(text).isNotBlank()) blocks += Block(Block.Kind.H, text, 3)
+                }
                 "pre" -> {
                     val text = tag.wholeText().trim('\n')
                     if (text.isNotBlank()) blocks += Block(Block.Kind.PRE, esc(text))
@@ -330,13 +353,112 @@ object Extractor {
         return out
     }
 
+    // ------------------------------------------------------------ page fixes
+    private const val IMG_TAG = "lbimg"
+    private val LAZY_ATTRS = listOf("data-src", "data-lazy-src", "data-original", "data-lazy", "data-url", "data-hi-res-src")
+    private val TINY_IMG = Regex("(?:^|[/_.-])(icon|logo|avatar|sprite|pixel|spacer|blank|emoji|badge|gravatar|tracking)",
+        RegexOption.IGNORE_CASE)
+
+    /** The real image URL behind lazy-loading tricks (data-src, srcset…), or null. */
+    private fun imageUrl(img: Element, base: String): String? {
+        val sets = listOf(img.attr("data-srcset"), img.attr("srcset")).map { set ->
+            set.split(',').map { it.trim().substringBefore(' ') }.lastOrNull { it.isNotEmpty() } ?: ""
+        }
+        for (c in LAZY_ATTRS.map { img.attr(it) } + listOf(img.attr("src")) + sets) {
+            val v = c.trim()
+            if (v.isEmpty() || v.startsWith("data:") || "placeholder" in v.lowercase()) continue
+            return Urls.absolutize(base, v)
+        }
+        return null
+    }
+
+    /**
+     * Silent fixes before extraction: removes the user's "exclude" elements and fixed/sticky banners, and either turns
+     * images into placeholders the block builder understands (real URL behind lazy-loading) or leaves them to be dropped.
+     */
+    private fun prepare(work: Document, o: ExtractOptions, log: (String) -> Unit) {
+        if (o.excludeSelector.isNotBlank()) try {
+            val n = Selectors.select(work, o.excludeSelector).onEach { it.remove() }.size
+            if (n > 0) log("  · Removed $n element(s) matching your exclude selector.")
+        } catch (e: SelectorException) { log("  ! Exclude selector: ${e.message}") }
+        val total = textLen(work.body())
+        for (e in work.select("[style*=fixed], [style*=sticky]").toList()) {
+            val st = e.attr("style").replace(" ", "").lowercase()
+            if (("position:fixed" in st || "position:sticky" in st) && attached(e, work) && textLen(e) < maxOf(400, total / 5)) e.remove()
+        }
+        if (!o.images) return
+        for (img in work.select("img").toList()) {
+            val url = imageUrl(img, work.location())
+            val w = img.attr("width").toIntOrNull() ?: 999
+            val h = img.attr("height").toIntOrNull() ?: 999
+            if (url == null || w < 60 || h < 60 || TINY_IMG.containsMatchIn(url.substringAfterLast('/')) ||
+                url.lowercase().substringBefore('?').endsWith(".svg")) { img.remove(); continue }
+            img.replaceWith(Element(IMG_TAG).attr("src", url).attr("alt", img.attr("alt")))
+        }
+        work.select("picture").forEach { it.unwrap() }
+        work.select("noscript").remove()
+    }
+
+    // ------------------------------------------------------------ extract modes
+    private val FIRST_SENTENCE = Regex("^.+?[.!?](?=\\s|$)")
+
+    private fun applyMode(blocks: List<Block>, o: ExtractOptions): List<Block> = when (o.mode) {
+        ExtractMode.FULL -> blocks
+        ExtractMode.OUTLINE -> {
+            val keep = blocks.filter { b ->
+                b.kind in setOf(Block.Kind.H, Block.Kind.LI, Block.Kind.QUOTE, Block.Kind.BOX) ||
+                    (b.kind == Block.Kind.P && (b.html.startsWith("<b>") || "  |  " in b.html))
+            }
+            if (keep.count { it.kind != Block.Kind.H } >= 3) keep
+            else blocks.mapNotNull { b ->   // no structure: keep each paragraph's first sentence
+                when (b.kind) {
+                    Block.Kind.H -> b
+                    Block.Kind.P -> plain(b.html).let { t -> FIRST_SENTENCE.find(t)?.value ?: t }
+                        .let { Block(Block.Kind.LI, esc(it), marker = "•") }
+                    else -> null
+                }
+            }
+        }
+        ExtractMode.CODE -> {
+            val out = mutableListOf<Block>()
+            var heading: Block? = null
+            for (b in blocks) when (b.kind) {
+                Block.Kind.H -> heading = b
+                Block.Kind.PRE -> { heading?.let { out += it }; heading = null; out += b }
+                else -> {}
+            }
+            out
+        }
+        ExtractMode.KEYWORDS -> {
+            val words = o.keywords.map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+            if (words.isEmpty()) blocks else {
+                val out = mutableListOf<Block>()
+                var heading: Block? = null
+                for (b in blocks) {
+                    val text = plain(b.html).lowercase()
+                    if (b.kind == Block.Kind.H) {
+                        heading = b
+                        if (words.any { it in text }) { out += b; heading = null }
+                        continue
+                    }
+                    if (b.kind !in setOf(Block.Kind.P, Block.Kind.LI, Block.Kind.QUOTE, Block.Kind.PRE)) continue
+                    if (words.any { it in text }) { heading?.let { out += it }; heading = null; out += b }
+                }
+                out
+            }
+        }
+    }
+
     // ------------------------------------------------------------ public
     fun extract(doc: Document, contentSelector: String = "", excludeUrls: Set<String> = emptySet(),
-                log: (String) -> Unit = {}): Extracted {
+                log: (String) -> Unit = {}, opts: ExtractOptions? = null): Extracted {
+        val o = opts ?: ExtractOptions(contentSelector = contentSelector)
+        val work = doc.clone()
+        prepare(work, o, log)
         var candidate: Element? = null
-        if (contentSelector.isNotBlank()) {
+        if (o.contentSelector.isNotBlank()) {
             try {
-                val matches = Selectors.outermost(doc, contentSelector)
+                val matches = Selectors.outermost(work, o.contentSelector)
                 if (matches.isNotEmpty()) {
                     val shell = Document.createShell(doc.location())
                     val box = shell.body().appendElement("div")
@@ -349,7 +471,6 @@ object Extractor {
             }
         }
         if (candidate == null) {
-            val work = doc.clone()
             if (excludeUrls.isNotEmpty()) removeLinksTo(work, excludeUrls)
             stripNoise(work)
             candidate = findCandidate(work)
@@ -358,6 +479,6 @@ object Extractor {
         val title = title(doc, candidate)
         val builder = Builder(doc.location())
         builder.walk(candidate, Block.Kind.P)
-        return Extracted(title, postProcess(builder.blocks, title))
+        return Extracted(title, applyMode(postProcess(builder.blocks, title), o))
     }
 }
