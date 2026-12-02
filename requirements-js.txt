@@ -1,0 +1,4 @@
+# Optional: render JavaScript-heavy pages in a local headless browser.
+# Uses the Microsoft Edge / Google Chrome already installed on the machine,
+# so no browser download is needed.
+playwright>=1.45

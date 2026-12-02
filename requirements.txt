@@ -1,0 +1,12 @@
+PySide6>=6.6
+requests>=2.31
+beautifulsoup4>=4.12
+lxml>=5.0
+reportlab>=4.0
+pypdf>=4.0
+# AES-256 backend for pypdf. pycryptodome is used instead of `cryptography`
+# because its DLLs are not blocked by Windows Smart App Control.
+pycryptodome>=3.20
+# Pure-Python charset detection for requests (the packaged app excludes the
+# compiled charset-normalizer, which Smart App Control may block).
+chardet>=5,<6

@@ -1,0 +1,81 @@
+# Builds the Android APK on GitHub's servers and publishes it as a Release.
+# Phone download link (always the newest build):
+#   https://github.com/<you>/<repo>/releases/latest/download/LinkBinder.apk
+name: Android APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Offline smoke test of the shared engine
+        run: |
+          python -m pip install -r requirements.txt
+          python tests/smoke_test.py
+
+  android:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Briefcase
+        run: python -m pip install --upgrade pip briefcase
+
+      - name: Restore signing key (optional, keeps updates installable)
+        env:
+          DEBUG_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$DEBUG_KEYSTORE_B64" ]; then
+            mkdir -p ~/.android
+            echo "$DEBUG_KEYSTORE_B64" | base64 -d > ~/.android/debug.keystore
+            echo "Using stored signing key."
+          else
+            echo "No stored key: a fresh debug key is used (uninstall before installing a new build)."
+          fi
+
+      - name: Build debug APK
+        run: |
+          briefcase create android --no-input
+          briefcase build android --no-input
+          briefcase package android -p debug-apk --no-input
+          ls -la dist
+
+      - name: Collect APK
+        run: |
+          apk=$(ls dist/*.apk | head -n 1)
+          cp "$apk" LinkBinder.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LinkBinder-apk
+          path: LinkBinder.apk
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="android-build-${{ github.run_number }}"
+          gh release create "$tag" LinkBinder.apk \
+            --title "LinkBinder for Android (build ${{ github.run_number }})" \
+            --notes "Tap LinkBinder.apk on your phone to download, then open it to install. Commit ${GITHUB_SHA::7}." \
+            --latest

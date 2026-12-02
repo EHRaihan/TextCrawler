@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+build/
+dist/
+logs/
+*.apk
+*.aab
+*.keystore
+*.spec.bak
+.DS_Store
+Thumbs.db
