@@ -2,6 +2,7 @@ package app.linkbinder
 
 import android.app.Application
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -14,6 +15,7 @@ import app.linkbinder.engine.FollowDecision
 import app.linkbinder.engine.LinkWarning
 import app.linkbinder.engine.Urls
 import app.linkbinder.model.CrawlSettings
+import app.linkbinder.model.FontChoice
 import app.linkbinder.model.ItemResult
 import app.linkbinder.model.PdfOptions
 import app.linkbinder.pdf.PdfBuilder
@@ -30,6 +32,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -51,7 +54,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // Current run
     var running by mutableStateOf(false); private set
     var progress by mutableFloatStateOf(0f); private set
-    var status by mutableStateOf("Ready."); private set
+    var status by mutableStateOf(""); private set
     val runLog = mutableStateListOf<String>()
     var lastPdf by mutableStateOf<Uri?>(null); private set
     var lastPdfName by mutableStateOf<String?>(null); private set
@@ -68,7 +71,35 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private var job: Job? = null
 
+    /** Full-screen page preview (opened from the Format tab). */
+    var showPreview by mutableStateOf(false)
+
     fun updateOptions(o: PdfOptions) { options = o; prefs.options = o }
+
+    /** Copies a .ttf/.otf the user picked into app storage and selects it. Returns a message for a snackbar. */
+    fun importFont(uri: Uri): String {
+        val app = getApplication<Application>()
+        val name = runCatching {
+            app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull() ?: "Custom font"
+        if (!name.lowercase().let { it.endsWith(".ttf") || it.endsWith(".otf") || it.endsWith(".ttc") })
+            return "That isn't a .ttf or .otf font file"
+        val dir = File(app.filesDir, "fonts").apply { mkdirs() }
+        val target = File(dir, "custom_${System.currentTimeMillis()}." + name.substringAfterLast('.').lowercase())
+        return try {
+            app.contentResolver.openInputStream(uri)?.use { input -> target.outputStream().use { input.copyTo(it) } }
+                ?: return "Couldn't read that file"
+            if (PdfBuilder.loadCustomFont(target.path) == null) { target.delete(); return "That font file couldn't be loaded" }
+            dir.listFiles()?.filter { it != target }?.forEach { it.delete() }   // keep only the current custom font
+            updateOptions(options.copy(font = FontChoice.CUSTOM, customFontPath = target.path,
+                customFontName = name.substringBeforeLast('.')))
+            "Font loaded: ${name.substringBeforeLast('.')}"
+        } catch (e: Exception) {
+            target.delete(); "Couldn't load the font: ${e.message ?: e.javaClass.simpleName}"
+        }
+    }
     fun resetOptions() = updateOptions(PdfOptions(password = options.password))
 
     fun changeKeepHistory(on: Boolean) {
@@ -76,21 +107,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (!on) clearHistory()
     }
 
-    /** Adds every URL found in [text] to the queue. Returns a short message for a snackbar. */
+    /** Adds every link found in [text] (any messy paste) to the queue. Returns a short message for a snackbar. */
     fun addLinks(text: String = input): String {
+        val found = Urls.extractLinks(text)
+        if (found.isEmpty()) return "No links found in that text"
         val existing = queue.map { Urls.normalize(it) }.toMutableSet()
-        var added = 0; var dup = 0; var bad = 0
-        for (token in text.split(Regex("\\s+")).filter { it.isNotBlank() }) {
-            val url = Urls.coerceUserUrl(token)
-            if (url == null) { bad++; continue }
+        var added = 0; var dup = 0
+        for (url in found) {
             if (!existing.add(Urls.normalize(url))) { dup++; continue }
             queue += url; added++
         }
-        if (added > 0 && bad == 0 && text === input) input = ""
+        if (text === input) input = ""
         return buildList {
             add("Added $added link${if (added == 1) "" else "s"}")
-            if (dup > 0) add("$dup duplicate${if (dup == 1) "" else "s"} skipped")
-            if (bad > 0) add("$bad invalid entr${if (bad == 1) "y" else "ies"} ignored")
+            if (dup > 0) add("$dup already in the queue")
         }.joinToString(" · ")
     }
 

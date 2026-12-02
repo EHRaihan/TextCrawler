@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The ant mark cropped tight, for in-app use (wordmark, empty states, progress, guide). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="65dp"
+    android:height="64dp"
+    android:viewportWidth="65"
+    android:viewportHeight="64">
+    <group
+        android:translateX="-22"
+        android:translateY="-18">
+        <!-- legs, antennae, arm -->
+        <path android:strokeColor="#1C1C1E" android:strokeWidth="2.4" android:strokeLineCap="round"
+            android:strokeLineJoin="round" android:pathData="M47,63 L41,70 L37,77" />
+        <path android:strokeColor="#1C1C1E" android:strokeWidth="2.4" android:strokeLineCap="round"
+            android:strokeLineJoin="round" android:pathData="M51,64 L51,72 L48,79" />
+        <path android:strokeColor="#1C1C1E" android:strokeWidth="2.4" android:strokeLineCap="round"
+            android:strokeLineJoin="round" android:pathData="M55,63 L62,70 L67,77" />
+        <path android:strokeColor="#1C1C1E" android:strokeWidth="2.4" android:strokeLineCap="round"
+            android:pathData="M33,52 Q28,45 25,44" />
+        <path android:strokeColor="#1C1C1E" android:strokeWidth="2.4" android:strokeLineCap="round"
+            android:pathData="M36,50 Q35,43 31,40" />
+        <path android:strokeColor="#1C1C1E" android:strokeWidth="2.4" android:strokeLineCap="round"
+            android:pathData="M38,55 L42,46" />
+        <!-- abdomen, petiole, thorax, head -->
+        <path android:fillColor="#1C1C1E" android:pathData="M58,61 a13,10 0 1,0 26,0 a13,10 0 1,0 -26,0 z" />
+        <path android:fillColor="#1C1C1E" android:pathData="M54,61 a3,2.5 0 1,0 6,0 a3,2.5 0 1,0 -6,0 z" />
+        <path android:fillColor="#1C1C1E" android:pathData="M43,60 a7.5,5.5 0 1,0 15,0 a7.5,5.5 0 1,0 -15,0 z" />
+        <path android:fillColor="#1C1C1E" android:pathData="M29,56 a7,7 0 1,0 14,0 a7,7 0 1,0 -14,0 z" />
+        <!-- the page -->
+        <path android:fillColor="#FFFFFF" android:strokeColor="#1C1C1E" android:strokeWidth="2.4"
+            android:strokeLineJoin="round" android:pathData="M41,27 L67,21 L72,45 L46,51 Z" />
+        <path android:strokeColor="#1C1C1E" android:strokeWidth="2" android:strokeLineCap="round"
+            android:pathData="M46,31 L64,27 M47,36 L65,32 M48,41 L60,38" />
+        <!-- eye -->
+        <path android:fillColor="#FFFFFF" android:pathData="M32.5,54 a1.6,1.6 0 1,0 3.2,0 a1.6,1.6 0 1,0 -3.2,0 z" />
+    </group>
+</vector>

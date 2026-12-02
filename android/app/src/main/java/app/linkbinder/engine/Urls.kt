@@ -61,6 +61,68 @@ object Urls {
         return t
     }
 
+    // ------------------------------------------------------------ pasted text -> links
+    private val SCHEME_URL = Regex("https?://[^\\s<>\"'`\\[\\]{}|\\\\^]+", RegexOption.IGNORE_CASE)
+    private val BARE_DOMAIN = Regex("^(?:www\\.)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*" +
+        "\\.[a-z]{2,24}(?::\\d+)?(?:/\\S*)?$", RegexOption.IGNORE_CASE)
+    private val TRACKING = Regex("^(utm_[a-z_]+|fbclid|gclid|dclid|msclkid|igshid|mc_cid|mc_eid|_hsenc|_hsmi|yclid)$",
+        RegexOption.IGNORE_CASE)
+
+    /** Removes tracking parameters (utm_*, fbclid, gclid…) and keeps everything else as it was. */
+    fun stripTracking(u: String): String {
+        val q = u.indexOf('?')
+        if (q < 0) return u
+        val hash = u.indexOf('#', q).let { if (it < 0) u.length else it }
+        val kept = u.substring(q + 1, hash).split('&').filter { p ->
+            p.isNotEmpty() && !TRACKING.matches(p.substringBefore('='))
+        }
+        return u.substring(0, q) + (if (kept.isEmpty()) "" else "?" + kept.joinToString("&")) + u.substring(hash)
+    }
+
+    /** Trailing punctuation from prose/markdown, and an unbalanced closing bracket, are not part of a link. */
+    private fun trimUrl(raw: String): String {
+        var u = raw.replace("&amp;", "&").replace("&#38;", "&").replace("&#x26;", "&")
+        while (u.isNotEmpty()) {
+            val last = u.last()
+            u = when {
+                last in ".,;:!?'\"*_>»”’" -> u.dropLast(1)
+                last == ')' && u.count { it == '(' } < u.count { it == ')' } -> u.dropLast(1)
+                else -> break
+            }
+        }
+        return u
+    }
+
+    /**
+     * Every http(s) link found in pasted text, messages, e-mails, markdown or HTML, in order, without duplicates and
+     * tracking parameters. Links glued together ("a.com/x,https://b.com") are split. A line that is just a bare
+     * domain ("example.com/page") counts as a link too; bare words inside prose don't.
+     */
+    fun extractLinks(text: String): List<String> {
+        val prepared = text
+            .replace(Regex("(?i)href\\s*=\\s*([\"'])(.*?)\\1")) { " ${it.groupValues[2]} " }
+            // "a.com/x,https://b.com": split glued links (but not archive.org-style ".../web/2020/https://...").
+            .replace(Regex("(?i)(?<=[,;)])(?=https?://)"), " ")
+        val found = mutableListOf<String>()
+        for (line in prepared.lines()) {
+            val trimmed = line.trim().trimStart('-', '*', '•', '>', ' ').trimEnd()
+            if (!SCHEME_URL.containsMatchIn(trimmed)) {
+                // A line holding only a bare domain or "www." link.
+                val token = trimUrl(trimmed.trim('<', '>', '"', '\''))
+                if (token.isNotEmpty() && ' ' !in token && BARE_DOMAIN.matches(token)) coerceUserUrl(token)?.let { found += it }
+                continue
+            }
+            for (m in SCHEME_URL.findAll(trimmed)) {
+                val u = trimUrl(m.value)
+                val url = parse(u) ?: continue
+                if (url.host.isNullOrEmpty() || ('.' !in url.host && url.host != "localhost")) continue
+                found += u
+            }
+        }
+        val seen = HashSet<String>()
+        return found.map(::stripTracking).filter { seen.add(normalize(it)) }
+    }
+
     fun pathQuery(u: String): String {
         val url = parse(u) ?: return u
         return url.path + (url.query?.let { "?$it" } ?: "")

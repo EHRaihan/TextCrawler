@@ -31,15 +31,21 @@ isn't code-signed, so Windows SmartScreen may warn you; click **More info → Ru
 
 It needs Android 10 or newer. The source is in `android/`.
 
-The app is native Kotlin with Jetpack Compose, with no Python inside, which keeps it to a few MB. It has three
+The app is native Kotlin with Jetpack Compose, with no Python inside, which keeps it to a few MB. It has four
 tabs:
 
-- **Build:** paste links, or share a page to LinkBinder from your browser. Reorder the queue with ▲ ▼ ✕, then
-  start. The run's details are collapsed and can be cleared.
-- **PDF options:** every layout option listed under *PDF layout* below. Options are remembered; the password
+- **Build:** paste links (any messy text works: messages, e-mails, markdown or HTML lists; duplicates and
+  `utm_*`/`fbclid` tracking are dropped), or share a page to LinkBinder from your browser. Reorder the queue with
+  ▲ ▼ ✕, then tap **Build PDF**.
+- **Format:** one-tap presets (Book, Clean Modern, Phone Reader, Compact Print) and a **live page preview** that
+  updates as you change anything (tap it for full-screen, pinch to zoom). Fonts include your own `.ttf`/`.otf`.
+  Contents with clickable or plain links, sidebar bookmarks, and clickable web links in the text. Secondary
+  settings sit in collapsed drawers. PDFs are always black text on white. Options are remembered; the password
   never is.
 - **History:** one compact card per run. Expand it to see the links and log. Open, Share or delete the PDF,
   remove the entry, or **Clear all**. History can be switched off, which deletes it.
+- **Guide:** quick start, one-tap recipes (offline book, study pack, AI/NotebookLM bundle, weekend digest,
+  research archive), what each feature does, and a troubleshooting list.
 
 How it works:
 

@@ -9,6 +9,7 @@ import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
 import com.tom_roush.pdfbox.pdmodel.encryption.AccessPermission
 import com.tom_roush.pdfbox.pdmodel.encryption.StandardProtectionPolicy
 import com.tom_roush.pdfbox.pdmodel.interactive.action.PDActionGoTo
+import com.tom_roush.pdfbox.pdmodel.interactive.action.PDActionURI
 import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationLink
 import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDBorderStyleDictionary
 import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageXYZDestination
@@ -43,7 +44,8 @@ object PdfFinisher {
                 val link = PDAnnotationLink().apply {
                     rectangle = PDRectangle(l.left, l.bottom, l.right - l.left, l.top - l.bottom)
                     borderStyle = PDBorderStyleDictionary().apply { width = 0f }
-                    action = PDActionGoTo().apply { destination = dest(l.targetPage, l.targetTop) }
+                    action = if (l.uri != null) PDActionURI().apply { uri = l.uri }
+                    else PDActionGoTo().apply { destination = dest(l.targetPage, l.targetTop) }
                 }
                 doc.getPage(l.page).annotations.add(link)
             }

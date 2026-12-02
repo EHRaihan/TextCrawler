@@ -1,6 +1,20 @@
 package app.linkbinder.ui
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.res.painterResource
+import app.linkbinder.R
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -16,7 +30,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
@@ -40,20 +53,28 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-val Ink = Color(0xFF111827)
-val Muted = Color(0xFF6B7280)
-val Border = Color(0xFFE5E7EB)
-val Subtle = Color(0xFFF9FAFB)
+// Design tokens: warm paper canvas, borderless white cards, one accent.
+val CanvasBg = Color(0xFFF5F5F3)
+val CardBg = Color.White
+val Hairline = Color(0xFFE7E5E0)
+val Ink = Color(0xFF1C1C1E)
+val Muted = Color(0xFF6E6D6A)
+val Accent = Color(0xFFC84B28)
+val AccentMuted = Color(0xFFF6E6E0)
+val Border = Hairline
+val Subtle = Color(0xFFF5F5F3)
 val Good = Color(0xFF15803D)
 val Bad = Color(0xFFB91C1C)
+val CardShape = RoundedCornerShape(14.dp)
+val ButtonShape = RoundedCornerShape(10.dp)
 
 private val LightColors = lightColorScheme(
-    primary = Ink, onPrimary = Color.White, secondary = Ink, onSecondary = Color.White,
-    background = Color.White, onBackground = Ink, surface = Color.White, onSurface = Ink,
-    surfaceVariant = Subtle, onSurfaceVariant = Muted, outline = Border, outlineVariant = Border,
-    surfaceContainer = Color.White, surfaceContainerLow = Color.White, surfaceContainerHigh = Subtle,
-    surfaceContainerHighest = Subtle, secondaryContainer = Color(0xFFEEF0F3), onSecondaryContainer = Ink,
-    primaryContainer = Color(0xFFEEF0F3), onPrimaryContainer = Ink, error = Bad,
+    primary = Accent, onPrimary = Color.White, secondary = Ink, onSecondary = Color.White,
+    background = CanvasBg, onBackground = Ink, surface = Color.White, onSurface = Ink,
+    surfaceVariant = Subtle, onSurfaceVariant = Muted, outline = Hairline, outlineVariant = Hairline,
+    surfaceContainer = Color.White, surfaceContainerLow = Color.White, surfaceContainerHigh = Color.White,
+    surfaceContainerHighest = Subtle, secondaryContainer = AccentMuted, onSecondaryContainer = Ink,
+    primaryContainer = AccentMuted, onPrimaryContainer = Ink, error = Bad,
 )
 
 @Composable
@@ -65,21 +86,42 @@ fun SectionTitle(text: String, modifier: Modifier = Modifier) = Text(
     letterSpacing = 0.6.sp,
 )
 
+/** A borderless white card on the paper canvas. */
+@Composable
+fun Panel(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    Column(modifier.fillMaxWidth().clip(CardShape).background(CardBg), content = content)
+}
+
 @Composable
 fun Group(title: String, content: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.fillMaxWidth()) {
         SectionTitle(title, Modifier.padding(start = 4.dp, bottom = 6.dp))
-        OutlinedCard(
-            shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, Border),
-            modifier = Modifier.fillMaxWidth(),
-        ) { Column(Modifier.padding(horizontal = 14.dp, vertical = 6.dp), content = content) }
+        Panel { Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), content = content) }
+    }
+}
+
+/** A collapsed-by-default card; [summary] says what's inside while it's closed. */
+@Composable
+fun Drawer(title: String, summary: String, startOpen: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+    var open by rememberSaveable(title) { mutableStateOf(startOpen) }
+    Panel(Modifier.animateContentSize()) {
+        Row(Modifier.fillMaxWidth().clickable { open = !open }.heightIn(min = 52.dp).padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(title, color = Ink, fontWeight = FontWeight.Medium)
+                if (!open) Text(summary, color = Muted, fontSize = 12.sp, maxLines = 1)
+            }
+            Icon(if (open) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown, null, tint = Muted)
+        }
+        if (open) Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp), content = content)
     }
 }
 
 @Composable
-fun SettingSwitch(label: String, checked: Boolean, onChange: (Boolean) -> Unit, hint: String? = null, enabled: Boolean = true) {
+fun SettingSwitch(label: String, checked: Boolean, onChange: (Boolean) -> Unit, hint: String? = null, enabled: Boolean = true,
+                  indent: Int = 0) {
     Row(
-        Modifier.fillMaxWidth().clickable(enabled = enabled) { onChange(!checked) }.padding(vertical = 8.dp),
+        Modifier.fillMaxWidth().padding(start = indent.dp).clickable(enabled = enabled) { onChange(!checked) }.padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -88,8 +130,8 @@ fun SettingSwitch(label: String, checked: Boolean, onChange: (Boolean) -> Unit, 
         }
         Switch(
             checked = checked, onCheckedChange = onChange, enabled = enabled,
-            colors = SwitchDefaults.colors(checkedTrackColor = Ink, checkedThumbColor = Color.White,
-                uncheckedTrackColor = Subtle, uncheckedBorderColor = Border, uncheckedThumbColor = Muted),
+            colors = SwitchDefaults.colors(checkedTrackColor = Accent, checkedThumbColor = Color.White,
+                uncheckedTrackColor = Subtle, uncheckedBorderColor = Hairline, uncheckedThumbColor = Muted),
         )
     }
 }
@@ -133,14 +175,16 @@ fun SettingSlider(label: String, value: Float, range: ClosedFloatingPointRange<F
     Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(label, Modifier.weight(1f), color = if (enabled) Ink else Muted)
-            Text(format(value), color = Muted)
+            Text(format(value), color = Muted, style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"))
         }
         val raw = (((range.endInclusive - range.start) / step).toInt() - 1).coerceAtLeast(0)
         // Many steps = a row of tick dots (ugly); snap in code instead and draw a plain track.
         val steps = if (raw > 12) 0 else raw
         Slider(value = value.coerceIn(range), onValueChange = { v ->
             onChange((Math.round(v / step) * step).coerceIn(range.start, range.endInclusive))
-        }, valueRange = range, steps = steps, enabled = enabled)
+        }, valueRange = range, steps = steps, enabled = enabled,
+            colors = SliderDefaults.colors(thumbColor = Accent, activeTrackColor = Accent, inactiveTrackColor = Hairline,
+                activeTickColor = Color.Transparent, inactiveTickColor = Color.Transparent))
     }
 }
 
@@ -161,8 +205,15 @@ fun SettingText(label: String, value: String, onChange: (String) -> Unit, placeh
 }
 
 @Composable
-fun Divider() = HorizontalDivider(color = Border)
+fun Divider() = HorizontalDivider(color = Hairline, thickness = 0.5.dp)
 
 @Composable
 fun Gap(w: Int) = Spacer(Modifier.width(w.dp))
 
+
+/** The black ant carrying a page (the app's mark). */
+@Composable
+fun AntMark(sizeDp: Int, alpha: Float = 1f, modifier: Modifier = Modifier) = Image(
+    painterResource(R.drawable.ic_ant), contentDescription = null, alpha = alpha,
+    modifier = modifier.size(sizeDp.dp),
+)

@@ -210,7 +210,7 @@ object Extractor {
     }
 
     // ------------------------------------------------------------ blocks
-    private class Builder {
+    private class Builder(private val base: String) {
         val blocks = mutableListOf<Block>()
         var listDepth = 0
         var pendingMarker = ""
@@ -223,8 +223,11 @@ object Extractor {
                 else {
                     val mark = INLINE[name]
                     val inner = node.childNodes().joinToString("") { inline(it, soft || mark != null) }
+                    val href = if (name == "a") Urls.absolutize(base, node.attr("href")) else null
                     when {
                         mark != null && inner.isNotBlank() -> "<$mark>$inner</$mark>"
+                        // Web links are kept so the PDF can make them clickable (they're plain text otherwise).
+                        href != null && plain(inner).isNotBlank() -> "<a href=\"${esc(href)}\">$inner</a>"
                         name in BLOCK_TAGS -> " $inner "
                         else -> inner
                     }
@@ -353,7 +356,7 @@ object Extractor {
             cleanCandidate(candidate)
         }
         val title = title(doc, candidate)
-        val builder = Builder()
+        val builder = Builder(doc.location())
         builder.walk(candidate, Block.Kind.P)
         return Extracted(title, postProcess(builder.blocks, title))
     }

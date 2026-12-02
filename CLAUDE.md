@@ -19,8 +19,11 @@ It has two apps that share the same behaviour, each with its own engine port:
   bookmarks, metadata and AES-256 with print/copy permissions via PDFBox.
 - `platform/`: `WebViewRenderer` (JS pages in an off-screen WebView), `Files` (MediaStore Downloads/LinkBinder,
   open/share), `Stores` (history JSON, prefs; the password is never saved).
-- `MainViewModel.kt` and `ui/` (Build / PDF options / History tabs, `Components.kt` setting widgets).
-- Unit tests: `android/app/src/test/.../CrawlerTest.kt`. They use a plain-socket fixture HTTP server, because
+- `MainViewModel.kt` and `ui/`: Build / Format / History / Guide tabs. `Components.kt` holds the design tokens
+  (warm `CanvasBg`, borderless white `Panel`s, one `Accent`) and the setting widgets (`Group`, collapsed `Drawer`).
+  `OptionsScreen.kt` is the Format tab: `LayoutPreset` chips plus a live preview drawn by `PdfBuilder.preview()`.
+- `Urls.extractLinks` turns any pasted text into an ordered, de-duplicated, tracking-free list of links.
+- Unit tests: `android/app/src/test/.../` (`CrawlerTest`, `UrlsTest`, `ExtractorLinkTest`). They use a plain-socket fixture HTTP server, because
   `com.sun.net.httpserver` is not on Android's test classpath.
 
 ## Build and test

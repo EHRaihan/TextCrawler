@@ -10,15 +10,19 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -36,12 +40,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import app.linkbinder.ui.BuildScreen
-import app.linkbinder.ui.Border
+import app.linkbinder.ui.Accent
+import app.linkbinder.ui.AccentMuted
+import app.linkbinder.ui.AntMark
+import app.linkbinder.ui.CanvasBg
+import app.linkbinder.ui.GuideScreen
+import app.linkbinder.ui.Hairline
 import app.linkbinder.ui.HistoryScreen
 import app.linkbinder.ui.Ink
 import app.linkbinder.ui.LinkBinderTheme
@@ -78,8 +90,7 @@ class MainActivity : ComponentActivity() {
     private fun handleShare(intent: Intent?) {
         if (intent?.action != Intent.ACTION_SEND || intent.type?.startsWith("text/") != true) return
         val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return
-        val urls = Regex("https?://\\S+").findAll(text).map { it.value.trimEnd(')', ']', '.', ',', '"', '\'') }.toList()
-        Toast.makeText(this, vm.addLinks(urls.joinToString("\n").ifEmpty { text }), Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, vm.addLinks(text).replace("Added", "Added to LinkBinder queue:"), Toast.LENGTH_SHORT).show()
     }
 }
 
@@ -90,35 +101,42 @@ private fun App(vm: MainViewModel) {
     val snack = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val notify: (String) -> Unit = { msg -> scope.launch { snack.showSnackbar(msg) } }
-    val tabs = listOf(Triple("Build", Icons.Filled.Home, 0), Triple("PDF options", Icons.Filled.Edit, 1),
-        Triple("History", Icons.Filled.DateRange, 2))
+    val tabs = listOf(Triple("Build", Icons.Filled.Home, 0), Triple("Format", Icons.Filled.Edit, 1),
+        Triple("History", Icons.Filled.DateRange, 2), Triple("Guide", Icons.Filled.Info, 3))
 
     Scaffold(
-        containerColor = Color.White,
+        containerColor = CanvasBg,
         topBar = {
-            Column {
-                TopAppBar(
-                    title = {
-                        Column {
-                            Text("LinkBinder", fontWeight = FontWeight.SemiBold, color = Ink)
-                            Text("Web links → one clean PDF · on this phone", fontSize = 12.sp, color = Muted)
-                        }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.White),
-                )
-                HorizontalDivider(color = Border)
-            }
+            TopAppBar(
+                title = {
+                    if (tab == 0) Row(verticalAlignment = Alignment.CenterVertically) {
+                        AntMark(22)
+                        Text("LinkBinder", fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold, color = Ink,
+                            modifier = Modifier.padding(start = 8.dp))
+                    } else Text(tabs[tab].first, fontWeight = FontWeight.SemiBold, color = Ink)
+                },
+                actions = {
+                    when (tab) {
+                        0 -> IconButton(onClick = { tab = 3 }) { Icon(Icons.Filled.Info, contentDescription = "Guide", tint = Muted) }
+                        1 -> TextButton(onClick = { vm.showPreview = true }) { Text("Preview", color = Accent) }
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = CanvasBg),
+            )
         },
         bottomBar = {
-            NavigationBar(containerColor = Color.White) {
-                tabs.forEach { (label, icon, index) ->
-                    NavigationBarItem(
-                        selected = tab == index, onClick = { tab = index },
-                        icon = { Icon(icon, contentDescription = label) },
-                        label = { Text(if (index == 2 && vm.history.isNotEmpty()) "$label (${vm.history.size})" else label) },
-                        colors = NavigationBarItemDefaults.colors(selectedIconColor = Ink, selectedTextColor = Ink,
-                            indicatorColor = Color(0xFFEEF0F3), unselectedIconColor = Muted, unselectedTextColor = Muted),
-                    )
+            Column {
+                HorizontalDivider(color = Hairline, thickness = 0.5.dp)
+                NavigationBar(containerColor = Color.White) {
+                    tabs.forEach { (label, icon, index) ->
+                        NavigationBarItem(
+                            selected = tab == index, onClick = { tab = index },
+                            icon = { Icon(icon, contentDescription = label) },
+                            label = { Text(if (index == 2 && vm.history.isNotEmpty()) "$label (${vm.history.size})" else label) },
+                            colors = NavigationBarItemDefaults.colors(selectedIconColor = Accent, selectedTextColor = Ink,
+                                indicatorColor = AccentMuted, unselectedIconColor = Muted, unselectedTextColor = Muted),
+                        )
+                    }
                 }
             }
         },
@@ -127,8 +145,9 @@ private fun App(vm: MainViewModel) {
         Box(Modifier.fillMaxSize().padding(padding)) {
             when (tab) {
                 0 -> BuildScreen(vm, notify)
-                1 -> OptionsScreen(vm)
-                else -> HistoryScreen(vm, notify)
+                1 -> OptionsScreen(vm, notify)
+                2 -> HistoryScreen(vm, notify)
+                else -> GuideScreen(vm, notify, openFormat = { tab = 1 })
             }
         }
     }

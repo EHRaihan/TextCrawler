@@ -1,6 +1,5 @@
 package app.linkbinder.ui
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -24,12 +23,13 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -44,6 +44,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -64,7 +65,7 @@ fun BuildScreen(vm: MainViewModel, notify: (String) -> Unit) {
             SectionTitle("Add links", Modifier.padding(start = 4.dp, bottom = 6.dp))
             OutlinedTextField(
                 value = vm.input, onValueChange = { vm.input = it }, enabled = !vm.running,
-                placeholder = { Text("Paste one or more links, one per line", color = Muted) },
+                placeholder = { Text("Paste links — or any message, e-mail or list that contains them", color = Muted) },
                 minLines = 3, maxLines = 6, modifier = Modifier.fillMaxWidth(),
             )
             Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -85,12 +86,19 @@ fun BuildScreen(vm: MainViewModel, notify: (String) -> Unit) {
             }
         }
         if (vm.queue.isEmpty()) item {
-            Text("No links yet. Paste links above, or share a page to LinkBinder from your browser.",
-                color = Muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 4.dp))
+            Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                AntMark(44, alpha = 0.25f)
+                Text("No links yet. Paste them above, or share a page to LinkBinder from your browser.",
+                    color = Muted, fontSize = 13.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
+                AssistChip(onClick = {
+                    val text = clipboard.getText()?.text.orEmpty()
+                    if (text.isBlank()) notify("Clipboard is empty") else notify(vm.addLinks(text))
+                }, label = { Text("Paste from clipboard") }, enabled = !vm.running)
+            }
         }
         itemsIndexed(vm.queue, key = { i, u -> "$i|$u" }) { i, url ->
             Row(
-                Modifier.fillMaxWidth().background(Subtle, RoundedCornerShape(10.dp)).padding(start = 12.dp),
+                Modifier.fillMaxWidth().background(CardBg, ButtonShape).padding(start = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("${i + 1}.", color = Muted, fontSize = 13.sp, modifier = Modifier.width(26.dp))
@@ -106,7 +114,7 @@ fun BuildScreen(vm: MainViewModel, notify: (String) -> Unit) {
         }
 
         item {
-            OutlinedCard(shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, Border), modifier = Modifier.fillMaxWidth()) {
+            Panel {
                 Row(Modifier.fillMaxWidth().clickable { showWebsite = !showWebsite }.padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Text("Website settings", fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
@@ -132,7 +140,7 @@ fun BuildScreen(vm: MainViewModel, notify: (String) -> Unit) {
         }
 
         item {
-            OutlinedCard(shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, Border), modifier = Modifier.fillMaxWidth()) {
+            Panel {
                 Column(Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
                     val c = vm.crawl
                     SettingSwitch("Follow every link on the page", c.followLinks, { vm.crawl = c.copy(followLinks = it) },
@@ -150,15 +158,18 @@ fun BuildScreen(vm: MainViewModel, notify: (String) -> Unit) {
             Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
                 if (!vm.running) Button(
                     onClick = { vm.start()?.let(notify) }, modifier = Modifier.fillMaxWidth().height(54.dp),
-                    shape = RoundedCornerShape(12.dp),
-                ) { Text("Start extraction & generate PDF", fontWeight = FontWeight.SemiBold) }
+                    shape = ButtonShape,
+                ) { Text("Build PDF${if (vm.queue.isNotEmpty()) " (${vm.queue.size})" else ""}", fontWeight = FontWeight.SemiBold) }
                 else OutlinedButton(onClick = { vm.cancel() }, modifier = Modifier.fillMaxWidth().height(54.dp),
-                    shape = RoundedCornerShape(12.dp)) { Text("Cancel") }
+                    shape = ButtonShape) { Text("Cancel") }
                 if (vm.running || vm.progress > 0f) LinearProgressIndicator(
-                    progress = { vm.progress }, color = Ink, trackColor = Border,
+                    progress = { vm.progress }, color = Accent, trackColor = Hairline,
                     modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
                 )
-                Text(vm.status, color = Muted, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+                if (vm.status.isNotEmpty()) Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (vm.running) { AntMark(18); Gap(6) }
+                    Text(vm.status, color = Muted, fontSize = 13.sp, style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"))
+                }
                 vm.lastPdf?.let { uri ->
                     Row(Modifier.padding(top = 8.dp)) {
                         Button(onClick = { vm.open(uri)?.let(notify) }, modifier = Modifier.weight(1f)) { Text("Open PDF") }
@@ -170,7 +181,7 @@ fun BuildScreen(vm: MainViewModel, notify: (String) -> Unit) {
         }
 
         if (vm.runLog.isNotEmpty()) item {
-            OutlinedCard(shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, Border), modifier = Modifier.fillMaxWidth()) {
+            Panel {
                 Row(Modifier.fillMaxWidth().clickable { showDetails = !showDetails }.padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Text("Details of this run", fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))

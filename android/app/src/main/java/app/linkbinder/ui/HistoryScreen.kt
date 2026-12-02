@@ -1,7 +1,6 @@
 package app.linkbinder.ui
 
 import android.net.Uri
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -21,7 +20,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -60,8 +58,11 @@ fun HistoryScreen(vm: MainViewModel, notify: (String) -> Unit) {
             }
         }
         if (vm.history.isEmpty()) item {
-            Text(if (vm.keepHistory) "Nothing here yet. Each run you start shows up as one entry."
-                else "History is turned off.", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 4.dp))
+            Column(Modifier.fillMaxWidth().padding(vertical = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                AntMark(44, alpha = 0.25f)
+                Text(if (vm.keepHistory) "Nothing here yet. Each PDF you build shows up here." else "History is turned off.",
+                    color = Muted, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
+            }
         }
         items(vm.history, key = { it.id }) { entry -> HistoryCard(vm, entry, notify) }
     }
@@ -85,7 +86,7 @@ private fun HistoryCard(vm: MainViewModel, e: HistoryEntry, notify: (String) -> 
         HistoryEntry.Status.DONE -> Good; HistoryEntry.Status.FAILED -> Bad; HistoryEntry.Status.CANCELLED -> Muted
     }
 
-    OutlinedCard(shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, Border), modifier = Modifier.fillMaxWidth()) {
+    Panel {
         Column(Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(8.dp).background(color, CircleShape))

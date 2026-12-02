@@ -1,5 +1,6 @@
 package app.linkbinder.pdf
 
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Typeface
@@ -13,6 +14,8 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
 import android.text.style.LeadingMarginSpan
+import android.text.style.URLSpan
+import android.text.style.UnderlineSpan
 import app.linkbinder.engine.Extractor
 import app.linkbinder.model.Block
 import app.linkbinder.model.FontChoice
@@ -24,16 +27,23 @@ import app.linkbinder.model.PdfOptions
 import app.linkbinder.model.RunningHeader
 import app.linkbinder.model.TextAlign
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.text.DateFormat
 import java.util.Date
 import kotlin.math.atan2
 import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /** Outline (bookmark) and link positions use PDF coordinates: points from the bottom of the page. */
 data class OutlineEntry(val title: String, val level: Int, val page: Int, val top: Float)
+/** A clickable area: jumps to [targetPage] inside the PDF, or opens [uri] when it's set. */
 data class LinkSpec(val page: Int, val left: Float, val bottom: Float, val right: Float, val top: Float,
-                    val targetPage: Int, val targetTop: Float)
+                    val targetPage: Int, val targetTop: Float, val uri: String? = null)
+
+/** A web link inside the text (underlined; made clickable by PdfFinisher). */
+class WebLink(val url: String) : UnderlineSpan()
 class BuiltPdf(val bytes: ByteArray, val pageCount: Int, val title: String,
                val outline: List<OutlineEntry>, val links: List<LinkSpec>)
 
@@ -48,11 +58,14 @@ class PdfBuilder(private val o: PdfOptions) {
     private val margin = (o.marginMm * 72f / 25.4f).coerceIn(18f, minOf(pw, ph) / 4f)
     private val cw = pw - 2 * margin
     private val ch = ph - 2 * margin
-    private val t = o.theme
+    // Strictly black text on white paper.
+    private val ink = 0xFF111111.toInt()
+    private val muted = 0xFF555555.toInt()
     private val docTitle = o.title.ifBlank { "Compiled Reading" }
 
     private val baseFace: Typeface = when (o.font) {
         FontChoice.SERIF -> Typeface.SERIF; FontChoice.SANS -> Typeface.SANS_SERIF; FontChoice.MONO -> Typeface.MONOSPACE
+        FontChoice.CUSTOM -> loadCustomFont(o.customFontPath) ?: Typeface.SERIF
     }
     private val headFace: Typeface =
         if (o.font == FontChoice.SERIF) Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD) else Typeface.create(baseFace, Typeface.BOLD)
@@ -61,18 +74,18 @@ class PdfBuilder(private val o: PdfOptions) {
         TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply { textSize = size; typeface = face; this.color = color }
 
     private val fs = o.fontSize
-    private val body = paint(fs, baseFace, t.text)
-    private val quote = paint(fs, Typeface.create(baseFace, Typeface.ITALIC), t.muted)
-    private val note = paint(fs * 0.9f, Typeface.create(baseFace, Typeface.ITALIC), t.muted)
-    private val mono = paint(fs * 0.85f, Typeface.MONOSPACE, t.text)
-    private val h2 = paint(fs * 1.25f, headFace, t.text)
-    private val h3 = paint(fs * 1.1f, headFace, t.text)
-    private val itemTitle = paint(fs * 2f, headFace, t.text)
-    private val partTitle = paint(fs * 1.4f, headFace, t.text)
-    private val source = paint(fs * 0.72f, Typeface.SANS_SERIF, t.muted)
-    private val small = paint((fs * 0.78f).coerceIn(7f, 10f), Typeface.SANS_SERIF, t.muted)
-    private val tocMain = paint(fs * 1.02f, baseFace, t.text)
-    private val tocSub = paint(fs * 0.9f, baseFace, t.muted)
+    private val body = paint(fs, baseFace, ink)
+    private val quote = paint(fs, Typeface.create(baseFace, Typeface.ITALIC), muted)
+    private val note = paint(fs * 0.9f, Typeface.create(baseFace, Typeface.ITALIC), muted)
+    private val mono = paint(fs * 0.85f, Typeface.MONOSPACE, ink)
+    private val h2 = paint(fs * 1.25f, headFace, ink)
+    private val h3 = paint(fs * 1.1f, headFace, ink)
+    private val itemTitle = paint(fs * 2f, headFace, ink)
+    private val partTitle = paint(fs * 1.4f, headFace, ink)
+    private val source = paint(fs * 0.72f, Typeface.SANS_SERIF, muted)
+    private val small = paint((fs * 0.78f).coerceIn(7f, 10f), Typeface.SANS_SERIF, muted)
+    private val tocMain = paint(fs * 1.02f, baseFace, ink)
+    private val tocSub = paint(fs * 0.9f, baseFace, muted)
     private val paraGap = if (o.paragraphStyle == ParagraphStyle.SPACED) fs * 0.7f else fs * 0.12f
     private val firstIndent = if (o.paragraphStyle == ParagraphStyle.INDENTED) (fs * 1.8f).roundToInt() else 0
     private val keepLines = fs * o.lineSpacing * 3f
@@ -153,6 +166,12 @@ class PdfBuilder(private val o: PdfOptions) {
 
     private fun rich(html: String): SpannableStringBuilder {
         val s = SpannableStringBuilder(Html.fromHtml(html, Html.FROM_HTML_MODE_LEGACY))
+        // Html's URLSpans draw in the (unset) link colour; swap them for plain underlines we can make clickable.
+        for (u in s.getSpans(0, s.length, URLSpan::class.java)) {
+            val a = s.getSpanStart(u); val b = s.getSpanEnd(u)
+            s.removeSpan(u)
+            if (o.webLinks && a < b) s.setSpan(WebLink(u.url), a, b, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
         while (s.isNotEmpty() && s[s.length - 1].isWhitespace()) s.delete(s.length - 1, s.length)
         while (s.isNotEmpty() && s[0].isWhitespace()) s.delete(0, 1)
         return s
@@ -191,7 +210,10 @@ class PdfBuilder(private val o: PdfOptions) {
     }
 
     // ------------------------------------------------------------ build
-    fun build(items: List<ItemResult>): BuiltPdf {
+    private inner class Plan(val all: List<PageSpec>, val toc: List<TocEntry>, val offset: Int, val tocStart: Int,
+                             val outline: List<OutlineEntry>, val links: List<LinkSpec>)
+
+    private fun plan(items: List<ItemResult>): Plan {
         val content = Flow(Kind.CONTENT)
         val toc = mutableListOf<TocEntry>()
         val outlineRel = mutableListOf<TocEntry>()
@@ -231,7 +253,7 @@ class PdfBuilder(private val o: PdfOptions) {
         val numberCol = fs * 3.2f
         if (o.tableOfContents) {
             tocFlow.newPage()
-            tocFlow.add(heading("Contents", paint(fs * 1.7f, headFace, t.text)))
+            tocFlow.add(heading("Contents", paint(fs * 1.7f, headFace, ink)))
             tocFlow.gap(fs * 1.2f)
             for (e in toc) {
                 val indent = if (e.level == 0) 0f else fs * 1.6f
@@ -248,39 +270,84 @@ class PdfBuilder(private val o: PdfOptions) {
             addAll(tocFlow.pages)
             addAll(content.pages)
         }
-        val total = all.size
         val tocStart = if (o.coverPage) 1 else 0
 
-        val outline = outlineRel.map { OutlineEntry(it.title, it.level, offset + it.contentPage, ph - (margin + it.contentY) + fs) }
-        val links = if (!o.tableOfContents) emptyList() else toc.map { e ->
+        val outline = if (!o.bookmarks) emptyList() else outlineRel.map { OutlineEntry(it.title, it.level, offset + it.contentPage, ph - (margin + it.contentY) + fs) }
+        val links = mutableListOf<LinkSpec>()
+        if (o.tableOfContents && o.clickableToc) links += toc.map { e ->
             val l = e.layout!!
             LinkSpec(tocStart + e.tocPage, margin + e.x, ph - (margin + e.y + l.height), margin + cw, ph - (margin + e.y),
                 offset + e.contentPage, ph - (margin + e.contentY) + fs)
         }
 
+        if (o.webLinks) content.pages.forEachIndexed { ci, page ->
+            for (op in page.ops) if (op is TextOp) webLinkAreas(op, offset + ci, links)
+        }
+        return Plan(all, toc, offset, tocStart, outline, links)
+    }
+
+    /** Rectangles (one per line) of the web links inside a placed piece of text. */
+    private fun webLinkAreas(op: TextOp, page: Int, out: MutableList<LinkSpec>) {
+        val l = op.layout
+        val text = l.text as? Spanned ?: return
+        val spans = text.getSpans(0, text.length, WebLink::class.java)
+        if (spans.isEmpty()) return
+        val top0 = l.getLineTop(op.from)
+        for (span in spans) {
+            val s = text.getSpanStart(span); val e = text.getSpanEnd(span)
+            for (line in op.from until op.to) {
+                val ls = l.getLineStart(line); val le = l.getLineEnd(line)
+                if (e <= ls || s >= le) continue
+                val x1 = l.getPrimaryHorizontal(max(s, ls))
+                val x2 = if (e >= le) l.getLineRight(line) else l.getPrimaryHorizontal(e)
+                val top = op.y + l.getLineTop(line) - top0
+                val bottom = op.y + l.getLineBottom(line) - top0
+                out += LinkSpec(page, margin + op.x + min(x1, x2), ph - (margin + bottom), margin + op.x + max(x1, x2),
+                    ph - (margin + top), -1, 0f, span.url)
+            }
+        }
+    }
+
+    private fun drawPage(c: Canvas, plan: Plan, i: Int, items: List<ItemResult>) {
+        val spec = plan.all[i]
+        c.drawColor(0xFFFFFFFF.toInt())
+        if (spec.kind != Kind.COVER && o.watermark.isNotBlank()) drawWatermark(c)
+        when (spec.kind) {
+            Kind.COVER -> drawCover(c, items)
+            else -> spec.ops.forEach { draw(c, it) }
+        }
+        if (spec.kind == Kind.TOC) {
+            plan.toc.filter { plan.tocStart + it.tocPage == i }.forEach { drawTocNumber(c, it, plan.offset + it.contentPage + 1) }
+        }
+        if (spec.kind != Kind.COVER) drawChrome(c, spec, i + 1, plan.all.size)
+    }
+
+    fun build(items: List<ItemResult>): BuiltPdf {
+        val plan = plan(items)
         val pdf = PdfDocument()
         try {
-            for ((i, spec) in all.withIndex()) {
+            for (i in plan.all.indices) {
                 val page = pdf.startPage(PdfDocument.PageInfo.Builder(pw.roundToInt(), ph.roundToInt(), i + 1).create())
-                val c = page.canvas
-                c.drawColor(t.background)
-                if (spec.kind != Kind.COVER && o.watermark.isNotBlank()) drawWatermark(c)
-                when (spec.kind) {
-                    Kind.COVER -> drawCover(c, items)
-                    else -> spec.ops.forEach { draw(c, it) }
-                }
-                if (spec.kind == Kind.TOC) {
-                    toc.filter { tocStart + it.tocPage == i }.forEach { drawTocNumber(c, it, offset + it.contentPage + 1) }
-                }
-                if (spec.kind != Kind.COVER) drawChrome(c, spec, i + 1, total)
+                drawPage(page.canvas, plan, i, items)
                 pdf.finishPage(page)
             }
             val out = ByteArrayOutputStream()
             pdf.writeTo(out)
-            return BuiltPdf(out.toByteArray(), total, docTitle, outline, links)
+            return BuiltPdf(out.toByteArray(), plan.all.size, docTitle, plan.outline, plan.links)
         } finally {
             pdf.close()
         }
+    }
+
+    /** Draws page [page] of the book for [items] into a bitmap [widthPx] wide: the live preview. */
+    fun preview(items: List<ItemResult>, widthPx: Int, page: Int = 0): Bitmap {
+        val plan = plan(items)
+        val w = widthPx.coerceIn(50, 2400)
+        val bmp = Bitmap.createBitmap(w, (w * ph / pw).roundToInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        c.scale(w / pw, w / pw)
+        drawPage(c, plan, page.coerceIn(0, plan.all.lastIndex), items)
+        return bmp
     }
 
     // ------------------------------------------------------------ drawing
@@ -296,21 +363,21 @@ class PdfBuilder(private val o: PdfOptions) {
                 c.restore()
             }
             is RuleOp -> {
-                val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = t.muted; strokeWidth = op.width; alpha = 120 }
+                val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = muted; strokeWidth = op.width; alpha = 120 }
                 c.drawLine(margin + op.x1, margin + op.y, margin + op.x2, margin + op.y, p)
             }
         }
     }
 
     private fun drawCover(c: Canvas, items: List<ItemResult>) {
-        val title = layout(docTitle, paint(fs * 2.7f, headFace, t.text), justify = false, spacing = 1.1f)
+        val title = layout(docTitle, paint(fs * 2.7f, headFace, ink), justify = false, spacing = 1.1f)
         var y = margin + ch * 0.30f
         c.save(); c.translate(margin, y); title.draw(c); c.restore()
         y += title.height + fs * 1.2f
-        c.drawRect(margin, y, margin + cw * 0.18f, y + 1.6f, Paint().apply { color = t.text })
+        c.drawRect(margin, y, margin + cw * 0.18f, y + 1.6f, Paint().apply { color = ink })
         y += fs * 2f
         val sections = items.sumOf { maxOf(1, it.parts.size) }
-        val meta = paint(fs * 1.0f, Typeface.SANS_SERIF, t.muted)
+        val meta = paint(fs * 1.0f, Typeface.SANS_SERIF, muted)
         val lines = buildList {
             if (o.author.isNotBlank()) add("by ${o.author}")
             add("${items.size} source link${if (items.size == 1) "" else "s"} · $sections section${if (sections == 1) "" else "s"}")
@@ -333,7 +400,7 @@ class PdfBuilder(private val o: PdfOptions) {
         val dot = ". "
         val step = p.measureText(dot)
         if (endX - startX > step * 2) {
-            val dots = Paint(p).apply { color = t.muted }
+            val dots = Paint(p).apply { color = muted }
             var x = endX - step
             while (x >= startX) { c.drawText(".", x, baseline, dots); x -= step }
         }
@@ -363,7 +430,7 @@ class PdfBuilder(private val o: PdfOptions) {
     private fun drawWatermark(c: Canvas) {
         val p = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-            color = t.text
+            color = ink
             alpha = (o.watermarkOpacity.coerceIn(0.02f, 0.5f) * 255).roundToInt()
             textSize = 72f
         }
@@ -376,5 +443,15 @@ class PdfBuilder(private val o: PdfOptions) {
         val tw = p.measureText(o.watermark)
         c.drawText(o.watermark, (pw - tw) / 2, ph / 2 + p.textSize / 3, p)
         c.restore()
+    }
+
+    companion object {
+        /** An imported .ttf/.otf, or null when it's missing or unreadable. */
+        fun loadCustomFont(path: String): Typeface? {
+            if (path.isBlank()) return null
+            val f = File(path)
+            if (!f.isFile) return null
+            return try { Typeface.Builder(f).build() } catch (e: Exception) { null }
+        }
     }
 }
