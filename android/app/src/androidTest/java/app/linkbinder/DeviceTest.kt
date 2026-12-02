@@ -59,9 +59,12 @@ class DeviceTest {
         ItemResult("https://a.com/2", "Second chapter", mutableListOf(Part("Second chapter", "https://a.com/2", MutableList(30) { Block(Block.Kind.P, para) }))),
     )
 
+    private var sizes = ""
+
     private fun build(o: PdfOptions, password: String = ""): Pair<File, Int> {
         val img = Images.process(photo(), ImageMode.COMPRESSED)!!
         val built = PdfBuilder(o, mapOf("https://img/1.png" to img.size)).build(items())
+        sizes = "layout=${built.bytes.size} jpeg=${img.jpeg.size} pages=${built.pageCount}"
         val f = File(outDir, "test_${o.pageSize.name}_${o.margin.name}.pdf")
         f.outputStream().use { PdfFinisher.finish(ctx, built, o.copy(password = password), it, mapOf("https://img/1.png" to img.jpeg)) }
         return f to built.pageCount
@@ -83,7 +86,7 @@ class DeviceTest {
             val images = (0 until doc.numberOfPages).sumOf { p -> doc.getPage(p).resources.xObjectNames.count() }
             assertTrue("image embedded", images >= 1)
         }
-        assertTrue("compressed image keeps the PDF small: ${f.length()}", f.length() < 400_000)
+        assertTrue("compressed image keeps the PDF small: final=${f.length()} $sizes", f.length() < 200_000)
     }
 
     @Test fun continuousPageIsOneTallPage() {
@@ -116,5 +119,43 @@ class DeviceTest {
         val bytes = EpubExporter.bytes(items(), ExportMeta("Device"))
         File(outDir, "device.epub").writeBytes(bytes)
         assertTrue(bytes.size > 1000)
+    }
+
+    /** Renders a PDF page with Android's own renderer and counts dark pixels (text actually drawn). */
+    private fun inkOf(bytes: ByteArray, page: Int): Int {
+        val f = File(outDir, "render.pdf").apply { writeBytes(bytes) }
+        android.os.ParcelFileDescriptor.open(f, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+            android.graphics.pdf.PdfRenderer(fd).use { r ->
+                r.openPage(page).use { p ->
+                    val bmp = Bitmap.createBitmap(p.width * 2, p.height * 2, Bitmap.Config.ARGB_8888)
+                    bmp.eraseColor(Color.WHITE)
+                    p.render(bmp, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    var n = 0
+                    val px = IntArray(bmp.width * bmp.height); bmp.getPixels(px, 0, bmp.width, 0, 0, bmp.width, bmp.height)
+                    for (c in px) if (Color.red(c) < 128) n++
+                    return n
+                }
+            }
+        }
+    }
+
+    @Test fun fontsAreSlimmedAndStillDraw() {
+        PDFBoxResourceLoader.init(ctx)
+        app.linkbinder.platform.Fonts.init(ctx)
+        val report = StringBuilder()
+        for (font in listOf(app.linkbinder.model.FontChoice.SERIF, app.linkbinder.model.FontChoice.EB_GARAMOND,
+                app.linkbinder.model.FontChoice.SANS)) {
+            val o = PdfOptions(font = font, coverPage = false, tableOfContents = false)
+            val built = PdfBuilder(o).build(items())
+            val out = ByteArrayOutputStream().also { PdfFinisher.finish(ctx, built, o, it) }.toByteArray()
+            report.append("$font ${built.bytes.size / 1024}K->${out.size / 1024}K; ")
+            // Same ink on the page before and after: no glyph went missing.
+            for (page in listOf(0, 1)) {
+                val a = inkOf(built.bytes, page); val b = inkOf(out, page)
+                assertTrue("$font page $page ink $a -> $b", a > 1000 && Math.abs(a - b) <= a / 100)
+            }
+            assertTrue("$font: ${built.bytes.size} -> ${out.size}", out.size < built.bytes.size * 0.6)
+        }
+        android.util.Log.i("LinkBinderTest", "font slimming: $report")
     }
 }
