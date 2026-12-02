@@ -5,6 +5,7 @@ AES-256 encryption all work on this machine. No network access is used.
 """
 
 import io
+import os
 import tempfile
 import traceback
 from pathlib import Path
@@ -66,10 +67,12 @@ def run_selftest(report_path: str) -> int:
     check("PDF + encryption", pdf)
 
     def browser():
-        try:
-            import playwright  # noqa: F401
-        except ImportError:
-            return "not bundled (static pages only)"
+        from .core import headless
+        if not headless.find_browser():
+            try:
+                import playwright  # noqa: F401
+            except ImportError:
+                return "no Edge/Chrome found (static pages only)"
         import http.server
         import threading
         from .core.document import Document
@@ -105,7 +108,8 @@ def run_selftest(report_path: str) -> int:
             f.close()
             scratch.wipe()
             srv.shutdown()
-        return "rendered a JavaScript page with the local browser"
+        used = headless.find_browser()
+        return f"rendered a JavaScript page with {os.path.basename(used) if used else 'Playwright'}"
 
     check("JS rendering", browser)
 

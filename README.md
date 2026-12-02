@@ -53,16 +53,15 @@ python -m venv .venv
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt && .venv/bin/python run_app.py
 ```
 
-### Optional: JavaScript-rendered sites
+### JavaScript-rendered sites
 
-```powershell
-.venv\Scripts\python -m pip install -r requirements-js.txt
-```
+These work out of the box. When a page comes back with almost no text, the app re-loads it in the **Microsoft Edge
+or Google Chrome already installed** on the computer, running headless (invisible). It lets the page's scripts
+run, then extracts the finished text. No extra download or library is needed; Brave and Chromium also work. The
+browser profile is created in the wiped temporary folder, with sync, telemetry and extensions turned off.
 
-This installs Playwright, which drives the **Microsoft Edge or Google Chrome already installed** on the machine in
-headless mode, so nothing extra is downloaded. If neither browser is installed, also run
-`.venv\Scripts\python -m playwright install chromium`. When JS mode is **Auto** (the default), the browser is used
-only when a page comes back with almost no text.
+Playwright is still supported as a fallback for machines with no Chromium-based browser
+(`pip install -r requirements-js.txt`), but it is not needed on Windows, where Edge is always present.
 
 ### Offline self-test
 
@@ -87,7 +86,11 @@ The script creates a `.venv`, installs the requirements and PyInstaller, and bui
 The spec is windowed (`console=False`), bundles `assets/`, and lists the hidden imports for lxml, ReportLab and
 pypdf. Extra flags are passed through to `build_app.py`:
 
-- `build.bat --with-js` bundles JavaScript rendering (Playwright). This adds roughly 100 MB.
+- The `.exe` is about 34 MB and renders JavaScript pages with the installed Edge/Chrome. To keep it small, the
+  spec leaves out Qt modules, plugins and translations the app doesn't use, Qt's 20 MB software-OpenGL DLL, and
+  Pillow's optional image codecs.
+- `build.bat --with-js` additionally bundles Playwright (about 40 MB more). It is only useful on machines with no
+  Chromium-based browser.
 - `build.bat --test` runs the smoke test before building.
 - `build.bat --skip-install` builds with packages you have already installed.
 - `build.bat --onedir` builds a folder (`dist\LinkBinder\LinkBinder.exe` plus DLLs) instead of one file. It starts

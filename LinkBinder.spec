@@ -28,16 +28,16 @@ hiddenimports += collect_submodules("reportlab.graphics.barcode")
 hiddenimports += collect_submodules("pypdf")
 hiddenimports += collect_submodules("Crypto.Cipher")
 
-# Optional JavaScript rendering support: bundled only if Playwright is installed.
-try:
-    import playwright  # noqa: F401
+# JavaScript pages are rendered with the Edge/Chrome already on the computer
+# (linkbinder/core/headless.py), so nothing extra is bundled for it. Playwright
+# (~115 MB with its own Node.js) is only included on explicit request.
+WITH_PLAYWRIGHT = os.environ.get("LINKBINDER_WITH_PLAYWRIGHT") == "1"
+if WITH_PLAYWRIGHT:
     _d, _b, _h = collect_all("playwright")
     datas += _d
     binaries += _b
     hiddenimports += _h
-    print("[spec] Playwright found - JavaScript rendering support will be bundled.")
-except ImportError:
-    print("[spec] Playwright not installed - building without JavaScript rendering support.")
+    print("[spec] Bundling Playwright (large).")
 
 icon_win = os.path.join(ROOT, "assets", "app.ico")
 icon_mac = os.path.join(ROOT, "assets", "app.icns")
@@ -53,12 +53,46 @@ a = Analysis(
     hookspath=[],
     runtime_hooks=[],
     excludes=["tkinter", "matplotlib", "numpy", "pandas", "scipy", "IPython", "pytest",
-              "PyQt5", "PyQt6", "PySide2",
+              "PyQt5", "PyQt6", "PySide2", "setuptools", "pkg_resources", "toga", "pythonnet",
               # compiled (mypyc) module; requests falls back to pure-Python chardet
-              "charset_normalizer", "cryptography"],
+              "charset_normalizer", "cryptography",
+              # ReportLab imports PIL.Image (core only); images are never embedded,
+              # so drop Pillow's optional codecs (AVIF alone is 7.5 MB)
+              "PIL._avif", "PIL._webp", "PIL._imagingcms", "PIL._imagingft", "PIL._imagingtk",
+              "PIL._imagingmath", "PIL._imagingmorph", "PIL.ImageQt", "PIL.ImageTk",
+              "PIL.AvifImagePlugin", "PIL.WebPImagePlugin", "PIL.ImageCms", "PIL.ImageFont",
+              # only QtCore/QtGui/QtWidgets are used
+              "PySide6.QtNetwork", "PySide6.QtQml", "PySide6.QtQuick", "PySide6.QtPdf",
+              "PySide6.QtOpenGL", "PySide6.QtSvg", "PySide6.QtWebEngineCore",
+              "lxml.objectify", "lxml.isoschematron"]
+             + ([] if WITH_PLAYWRIGHT else ["playwright", "greenlet", "pyee"]),
     noarchive=False,
 )
-a.binaries = [b for b in a.binaries if "__mypyc" not in b[0]]
+
+
+def _keep(entry) -> bool:
+    """Drop Qt parts a plain QtWidgets app never loads (each is several MB)."""
+    name = entry[0].replace("\\", "/").lower()
+    if "__mypyc" in name:
+        return False
+    if "pyside6/" not in name:
+        return True
+    leaf = name.rsplit("/", 1)[-1]
+    if leaf in ("opengl32sw.dll", "d3dcompiler_47.dll") or "/translations/" in name:
+        return False
+    if any(leaf.startswith(p) for p in ("qt6quick", "qt6qml", "qt6pdf", "qt6opengl", "qt6network",
+                                        "qt6svg", "qt6virtualkeyboard", "qt6websockets")):
+        return False
+    if "/plugins/" in name:
+        keep = ("/plugins/platforms/qwindows.dll", "/plugins/platforms/libqcocoa.dylib",
+                "/plugins/platforms/libqxcb.so", "/plugins/platforms/libqwayland",
+                "/plugins/styles/", "/plugins/imageformats/qico.dll")
+        return any(k in name for k in keep)
+    return True
+
+
+a.binaries = [b for b in a.binaries if _keep(b)]
+a.datas = [d for d in a.datas if _keep(d)]
 pyz = PYZ(a.pure)
 
 if ONEDIR and sys.platform != "darwin":

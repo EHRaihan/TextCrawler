@@ -2,7 +2,7 @@
 
 Usage:
     python build_app.py              # install requirements + build
-    python build_app.py --with-js    # also bundle JavaScript rendering (Playwright)
+    python build_app.py --with-js    # also bundle Playwright (usually unnecessary: installed Edge/Chrome renders JS)
     python build_app.py --skip-install
     python build_app.py --test       # run the offline smoke test before building
 """
@@ -24,7 +24,8 @@ def run(cmd):
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--with-js", action="store_true", help="install and bundle Playwright (JS rendering)")
+    ap.add_argument("--with-js", action="store_true",
+                    help="also bundle Playwright (+~40 MB); normally the installed Edge/Chrome renders JS pages")
     ap.add_argument("--skip-install", action="store_true", help="don't pip install anything")
     ap.add_argument("--test", action="store_true", help="run tests/smoke_test.py before building")
     ap.add_argument("--keep-build", action="store_true", help="keep previous build/ and dist/ folders")
@@ -47,6 +48,8 @@ def main() -> int:
         run([py, "-m", "pip", "install", "-r", ROOT / "requirements.txt", "pyinstaller>=6.3"])
         if args.with_js:
             run([py, "-m", "pip", "install", "-r", ROOT / "requirements-js.txt"])
+    if args.with_js:
+        os.environ["LINKBINDER_WITH_PLAYWRIGHT"] = "1"
 
     if args.test:
         run([py, ROOT / "tests" / "smoke_test.py"])

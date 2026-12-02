@@ -1,9 +1,10 @@
-"""HTTP fetching with polite delays, retries, and optional headless-browser rendering.
+"""HTTP fetching with polite delays, retries, and JavaScript rendering.
 
-Static pages are fetched with ``requests``. Pages that look JavaScript-rendered
-are re-loaded in a local headless browser via Playwright (optional dependency),
-preferring the Edge/Chrome already installed on the machine so no browser
-download is required. The browser profile lives in the wiped scratch folder.
+Static pages are fetched with ``requests``. Pages that need JavaScript are
+rendered by, in order of preference: a renderer supplied by the host app
+(Android WebView), the Edge/Chrome already installed on the computer run
+headless (see headless.py; no extra libraries), or Playwright if a developer
+has it installed. Browser profiles live in the wiped scratch folder.
 """
 
 import random
@@ -11,6 +12,7 @@ import re
 import threading
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable, Optional
 
 import requests
@@ -18,6 +20,7 @@ from bs4 import UnicodeDammit
 
 from ..models import Settings
 from ..security.scratch import ScratchSpace
+from . import headless
 from .document import make_soup
 
 RETRY_STATUS = {408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 524}
@@ -95,6 +98,8 @@ class Fetcher:
         self._browser_ctx = None
         self._pw = None
         self._browser_failed = False
+        self._headless_failed = False
+        self._announced_browser = False
 
         self.session = requests.Session()
         self.session.headers.update(
@@ -146,13 +151,15 @@ class Fetcher:
         if mode == "auto" and looks_js_dependent(page.html):
             try:
                 self.log("  · Page needs JavaScript; rendering it in the built-in browser engine…")
-                return self._render(url)
+                rendered = self._render(page.final_url)
+                rendered.url = url
+                return rendered
             except BrowserUnavailable as exc:
                 self.log(f"  ! Browser rendering unavailable ({exc}); keeping static HTML.")
         return page
 
     def can_render(self) -> bool:
-        if self.renderer is not None:
+        if self.renderer is not None or headless.find_browser():
             return True
         if self._browser_failed:
             return False
@@ -288,9 +295,41 @@ class Fetcher:
             stable = stable + 1 if (n == last and n > 0) else 0
             last = n
 
+    def _render_headless(self, browser: str, url: str) -> Page:
+        attempts = max(1, self.settings.retries + 1)
+        last_exc = None
+        profile = self.scratch.subdir("browser-profile")
+        if not self._announced_browser:
+            self._announced_browser = True
+            self.log(f"  · Using {Path(browser).stem} (headless) for JavaScript pages.")
+        for attempt in range(1, attempts + 1):
+            self.check_cancel()
+            self._polite_wait()
+            try:
+                html = headless.render(browser, url, profile, self.settings.user_agent,
+                                       self.settings.timeout, self.cancel)
+                return Page(url=url, final_url=url, html=html, rendered=True)
+            except headless.HeadlessError as exc:
+                if self.cancel.is_set():
+                    raise Cancelled()
+                last_exc = exc
+            except OSError as exc:  # browser could not be started (e.g. blocked)
+                raise BrowserUnavailable(str(exc))
+            if attempt < attempts:
+                self.log(f"  · Browser render failed ({last_exc}); retry {attempt}/{attempts - 1}")
+                self._sleep(min(2 ** attempt, 30))
+        raise FetchError(f"Could not render {url}: {last_exc}")
+
     def _render(self, url: str) -> Page:
         if self.renderer is not None:
             return self._render_external(url)
+        browser = headless.find_browser()
+        if browser and not self._headless_failed:
+            try:
+                return self._render_headless(browser, url)
+            except BrowserUnavailable as exc:
+                self._headless_failed = True
+                self.log(f"  ! Could not start {Path(browser).stem} ({exc}).")
         ctx = self._ensure_browser()
         attempts = max(1, self.settings.retries + 1)
         last_exc = None
