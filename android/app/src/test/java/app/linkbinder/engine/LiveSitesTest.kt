@@ -184,4 +184,11 @@ class LiveSitesTest {
         assertTrue(text(kw).contains("pollinat", ignoreCase = true))
         assertTrue(wordCount(listOf(kw)) < full / 3)
     }
+
+    @Test fun docsChainStaysInItsSection() {
+        val i = crawl(listOf("https://docs.python.org/3/tutorial/appetite.html"), base.copy(maxPagesPerLink = 60, delaySec = 0.4)).single()
+        note("python chain", summary(i) + " | " + i.parts.joinToString(" ") { it.url })
+        assertTrue(i.parts.size in 10..25)
+        assertTrue(i.parts.all { "/3/tutorial/" in it.url })
+    }
 }

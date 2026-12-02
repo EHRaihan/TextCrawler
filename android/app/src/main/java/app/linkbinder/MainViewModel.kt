@@ -272,7 +272,7 @@ class MainViewModel private constructor(private val app: Application) {
 
     private var lastNotify = 0L
     private fun setProgress(p: Float, msg: String) {
-        scope.launch(Dispatchers.Main.immediate) { progress = p; status = msg }
+        scope.launch(Dispatchers.Main.immediate) { progress = p; if (!pausedFlow.value) status = msg }
         val now = System.currentTimeMillis()
         if (now - lastNotify > 900 && !pausedFlow.value) { lastNotify = now; CrawlService.update(app, msg, (p * 100).toInt(), false) }
     }

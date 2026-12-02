@@ -356,6 +356,17 @@ class Crawler(
     }
 
     // ------------------------------------------------------------- chain mode
+    /** The folder the first two pages of a chain share ("/3/tutorial/"), or null when that says nothing ("/"). */
+    private fun chainSection(urls: List<String>): String? {
+        if (urls.size < 2) return null
+        val a = Urls.pathQuery(urls[0]).substringBefore('?').substringBeforeLast('/') + "/"
+        val b = Urls.pathQuery(urls[1]).substringBefore('?').substringBeforeLast('/') + "/"
+        var i = 0
+        while (i < minOf(a.length, b.length) && a[i] == b[i]) i++
+        val common = a.substring(0, i).substringBeforeLast('/') + "/"
+        return common.takeIf { it.count { c -> c == '/' } >= 2 }
+    }
+
     private suspend fun processChain(url: String, doc: Document, ex: Extracted, visited: MutableSet<String>): ItemResult {
         val item = ItemResult(url, ex.title)
         item.parts += Part(ex.title, doc.location(), ex.blocks.toMutableList())
@@ -372,6 +383,13 @@ class Crawler(
                 break
             }
             if (!fetcher.allowedByRobots(next)) { log("  · Next page blocked by robots.txt; stopping here."); break }
+            // Stay in the series: once two pages show which folder it lives in (/3/tutorial/), a "next" link that
+            // leaves it (Sphinx docs go on into the library reference) ends the chain. A next-page selector overrides.
+            val section = chainSection(item.parts.map { it.url })
+            if (s.nextSelector.isBlank() && section != null && !Urls.pathQuery(next).startsWith(section)) {
+                log("  · The next page ($next) leaves $section; that's the end of this series.")
+                break
+            }
             n++
             report(n - 1, null, "part $n")
             log("  → Next part $n: $next")
@@ -458,6 +476,8 @@ class Crawler(
             while (budgetLeft()) {
                 currentCoroutineContext().ensureActive()
                 val next = Detect.findNext(cur, s.nextSelector, visited, emptySet(), curTitle, log) ?: break
+                val section = chainSection(old.parts.map { it.url })
+                if (s.nextSelector.isBlank() && section != null && !Urls.pathQuery(next).startsWith(section)) break
                 log("  → New: $next")
                 report(fresh.size, null, "new part ${fresh.size + 1}")
                 val (d2, e2) = load(next, visited)

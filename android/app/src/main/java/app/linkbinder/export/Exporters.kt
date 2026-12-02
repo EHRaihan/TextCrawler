@@ -41,7 +41,7 @@ fun slug(text: String, max: Int = 50): String =
 
 /** File-name friendly version of a title ("LearnCpp Ch 1–5" -> "LearnCpp_Ch_1-5"). */
 fun fileBase(text: String): String =
-    text.replace(Regex("[–—]"), "-").replace(Regex("[^\\w\\- ]+"), "").trim().replace(Regex("\\s+"), "_").take(60).ifEmpty { "LinkBinder" }
+    text.replace(Regex("[–—]"), "-").replace("+", " and ").replace("&", " and ").replace(Regex("[^\\w\\- ]+"), "").trim().replace(Regex("\\s+"), "_").take(60).ifEmpty { "LinkBinder" }
 
 private fun imageExt(bytes: ByteArray): String = when {
     bytes.size > 3 && bytes[0] == 0x89.toByte() && bytes[1] == 'P'.code.toByte() -> "png"
