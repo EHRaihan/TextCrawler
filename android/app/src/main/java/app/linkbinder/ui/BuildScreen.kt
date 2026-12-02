@@ -1,0 +1,181 @@
+package app.linkbinder.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.linkbinder.MainViewModel
+
+@Composable
+fun BuildScreen(vm: MainViewModel, notify: (String) -> Unit) {
+    val clipboard = LocalClipboardManager.current
+    var confirmClear by remember { mutableStateOf(false) }
+    var showWebsite by remember { mutableStateOf(false) }
+    var showDetails by remember { mutableStateOf(false) }
+
+    LazyColumn(
+        Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            SectionTitle("Add links", Modifier.padding(start = 4.dp, bottom = 6.dp))
+            OutlinedTextField(
+                value = vm.input, onValueChange = { vm.input = it }, enabled = !vm.running,
+                placeholder = { Text("Paste one or more links, one per line", color = Muted) },
+                minLines = 3, maxLines = 6, modifier = Modifier.fillMaxWidth(),
+            )
+            Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Button(onClick = { notify(vm.addLinks()) }, enabled = !vm.running && vm.input.isNotBlank()) { Text("Add to queue") }
+                Gap(8)
+                TextButton(onClick = {
+                    val text = clipboard.getText()?.text.orEmpty()
+                    if (text.isBlank()) notify("Clipboard is empty") else notify(vm.addLinks(text))
+                }, enabled = !vm.running) { Text("Paste & add") }
+            }
+        }
+
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
+                SectionTitle("Queue · top = first in the PDF", Modifier.padding(start = 4.dp).weight(1f))
+                Text(if (vm.queue.isEmpty()) "empty" else "${vm.queue.size} link${if (vm.queue.size == 1) "" else "s"}",
+                    color = Muted, fontSize = 12.sp)
+            }
+        }
+        if (vm.queue.isEmpty()) item {
+            Text("No links yet. Paste links above, or share a page to LinkBinder from your browser.",
+                color = Muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 4.dp))
+        }
+        itemsIndexed(vm.queue, key = { i, u -> "$i|$u" }) { i, url ->
+            Row(
+                Modifier.fillMaxWidth().background(Subtle, RoundedCornerShape(10.dp)).padding(start = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("${i + 1}.", color = Muted, fontSize = 13.sp, modifier = Modifier.width(26.dp))
+                Text(url.substringAfter("://"), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    fontSize = 14.sp, modifier = Modifier.weight(1f))
+                IconButton(onClick = { vm.move(i, -1) }, enabled = !vm.running && i > 0) { Icon(Icons.Filled.KeyboardArrowUp, "Move up") }
+                IconButton(onClick = { vm.move(i, +1) }, enabled = !vm.running && i < vm.queue.lastIndex) { Icon(Icons.Filled.KeyboardArrowDown, "Move down") }
+                IconButton(onClick = { vm.remove(i) }, enabled = !vm.running) { Icon(Icons.Filled.Close, "Remove", tint = Muted) }
+            }
+        }
+        if (vm.queue.isNotEmpty()) item {
+            TextButton(onClick = { confirmClear = true }, enabled = !vm.running) { Text("Clear queue", color = Muted) }
+        }
+
+        item {
+            OutlinedCard(shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, Border), modifier = Modifier.fillMaxWidth()) {
+                Row(Modifier.fillMaxWidth().clickable { showWebsite = !showWebsite }.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text("Website settings", fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                    Text(if (showWebsite) "Hide" else "Selectors, JavaScript, speed", color = Muted, fontSize = 12.sp)
+                }
+                if (showWebsite) Column(Modifier.padding(start = 14.dp, end = 14.dp, bottom = 10.dp)) {
+                    val c = vm.crawl
+                    SettingSwitch("Render JavaScript pages", c.renderJs, { vm.crawl = c.copy(renderJs = it) },
+                        hint = "Uses the phone's built-in browser engine for pages that need it")
+                    SettingText("Sub-part links (CSS or XPath)", c.linkSelector, { vm.crawl = c.copy(linkSelector = it) }, "auto")
+                    SettingText("Content body (CSS or XPath)", c.contentSelector, { vm.crawl = c.copy(contentSelector = it) }, "auto")
+                    SettingText("Next-page link (CSS or XPath)", c.nextSelector, { vm.crawl = c.copy(nextSelector = it) }, "auto")
+                    SettingSlider("Delay between requests", c.delaySec.toFloat(), 0f..10f, 0.5f,
+                        { "%.1f s".format(it) }, { vm.crawl = c.copy(delaySec = it.toDouble()) })
+                    SettingSlider("Max pages per link", c.maxPagesPerLink.toFloat(), 10f..1000f, 10f,
+                        { it.toInt().toString() }, { vm.crawl = c.copy(maxPagesPerLink = it.toInt()) })
+                    SettingSlider("Retries on network errors", c.retries.toFloat(), 0f..6f, 1f,
+                        { it.toInt().toString() }, { vm.crawl = c.copy(retries = it.toInt()) })
+                }
+            }
+        }
+
+        item {
+            Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                if (!vm.running) Button(
+                    onClick = { vm.start()?.let(notify) }, modifier = Modifier.fillMaxWidth().height(54.dp),
+                    shape = RoundedCornerShape(12.dp),
+                ) { Text("Start extraction & generate PDF", fontWeight = FontWeight.SemiBold) }
+                else OutlinedButton(onClick = { vm.cancel() }, modifier = Modifier.fillMaxWidth().height(54.dp),
+                    shape = RoundedCornerShape(12.dp)) { Text("Cancel") }
+                if (vm.running || vm.progress > 0f) LinearProgressIndicator(
+                    progress = { vm.progress }, color = Ink, trackColor = Border,
+                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                )
+                Text(vm.status, color = Muted, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+                vm.lastPdf?.let { uri ->
+                    Row(Modifier.padding(top = 8.dp)) {
+                        Button(onClick = { vm.open(uri)?.let(notify) }, modifier = Modifier.weight(1f)) { Text("Open PDF") }
+                        Gap(8)
+                        OutlinedButton(onClick = { vm.share(uri) }, modifier = Modifier.weight(1f)) { Text("Share") }
+                    }
+                }
+            }
+        }
+
+        if (vm.runLog.isNotEmpty()) item {
+            OutlinedCard(shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, Border), modifier = Modifier.fillMaxWidth()) {
+                Row(Modifier.fillMaxWidth().clickable { showDetails = !showDetails }.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text("Details of this run", fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                    Text(if (showDetails) "Hide" else "${vm.runLog.size} lines", color = Muted, fontSize = 12.sp)
+                    if (!vm.running) TextButton(onClick = { vm.clearRunLog(); showDetails = false }) { Text("Clear", color = Muted) }
+                }
+                if (showDetails) Box(
+                    Modifier.fillMaxWidth().heightIn(max = 320.dp).background(Subtle)
+                        .verticalScroll(rememberScrollState(Int.MAX_VALUE)).padding(12.dp),
+                ) {
+                    Text(vm.runLog.takeLast(300).joinToString("\n"), fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp, color = Color(0xFF374151), lineHeight = 15.sp)
+                }
+            }
+        }
+    }
+
+    if (confirmClear) AlertDialog(
+        onDismissRequest = { confirmClear = false },
+        title = { Text("Clear queue?") }, text = { Text("Remove all ${vm.queue.size} links from the queue.") },
+        confirmButton = { TextButton(onClick = { vm.clearQueue(); confirmClear = false }) { Text("Clear") } },
+        dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } },
+        containerColor = Color.White,
+    )
+}
+

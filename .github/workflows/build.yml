@@ -63,59 +63,46 @@ jobs:
   android:
     needs: test
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-java@v4
         with:
-          python-version: "3.12"
+          distribution: temurin
+          java-version: "17"
 
-      - name: Install Briefcase
-        run: python -m pip install --upgrade pip briefcase
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
 
-      - name: Restore signing key (optional, keeps updates installable)
-        env:
-          DEBUG_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
-        run: |
-          if [ -n "$DEBUG_KEYSTORE_B64" ]; then
-            mkdir -p ~/.android
-            echo "$DEBUG_KEYSTORE_B64" | base64 -d > ~/.android/debug.keystore
-            echo "Using stored signing key."
-          else
-            echo "No stored key: a fresh debug key is used (uninstall before installing a new build)."
-          fi
+      # Reuse one signing key across builds so a new APK installs over the old one.
+      # (Actions caches are private to this repository's workflows.)
+      - uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: linkbinder-signing-key-v1
 
-      - name: Build debug APK
-        run: |
-          briefcase create android --no-input
-          # Allow plain http:// sites (Briefcase's template only allows localhost).
-          cfg=$(find build -path '*/res/xml/network_security_config.xml' | head -n 1)
-          echo "Patching $cfg"
-          cat > "$cfg" <<'EOF'
-          <?xml version="1.0" encoding="utf-8"?>
-          <network-security-config>
-              <base-config cleartextTrafficPermitted="true">
-                  <trust-anchors>
-                      <certificates src="system" />
-                  </trust-anchors>
-              </base-config>
-          </network-security-config>
-          EOF
-          sed -i 's/^          //' "$cfg"
-          cat "$cfg"
-          briefcase build android --no-input
-          briefcase package android -p debug-apk --no-input
-          ls -la dist
+      - name: Engine unit tests + release APK (R8-shrunk)
+        run: gradle --no-daemon --stacktrace testDebugUnitTest assembleRelease
 
       - name: Collect APK
         run: |
-          apk=$(ls dist/*.apk | head -n 1)
-          cp "$apk" LinkBinder.apk
+          cp app/build/outputs/apk/release/app-release.apk ../LinkBinder.apk
+          ls -la ../LinkBinder.apk
 
       - uses: actions/upload-artifact@v4
         with:
           name: LinkBinder-apk
           path: LinkBinder.apk
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: android-test-reports
+          path: android/app/build/reports
 
   release:
     needs: [windows, android]
