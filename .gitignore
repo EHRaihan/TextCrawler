@@ -12,3 +12,6 @@ logs/
 .DS_Store
 Thumbs.db
 android/local.properties
+android/.gradle/
+android/app/build/
+android/build/
