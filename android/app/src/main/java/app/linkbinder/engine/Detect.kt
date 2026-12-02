@@ -4,7 +4,9 @@ import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.util.IdentityHashMap
 
-data class Hub(val links: List<Pair<String, String>>, val selfListed: Boolean, val bySelector: Boolean = false)
+/** [partWords]: most links say "Chapter/Part N" (a strong signal), not just numbers or URL patterns. */
+data class Hub(val links: List<Pair<String, String>>, val selfListed: Boolean, val bySelector: Boolean = false,
+               val partWords: Boolean = false)
 
 /** Structure detection: multi-part hubs ("Part 1..N" link lists) and "Next" pagination. */
 object Detect {
@@ -14,7 +16,11 @@ object Detect {
     private const val NUM =
         "(\\d{1,4}|(?-i:[IVXLCDM]{1,7})|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
     val PART_SEARCH = Regex("\\b$PART_WORDS\\s*[#:.\\-–—]?\\s*$NUM\\b", RegexOption.IGNORE_CASE)
-    private val LEAD_NUM = Regex("^\\s*(\\d{1,4})\\s*[.):\\-–—]\\s*\\S")
+    // "1. Title" / "2) Title" — but not ISBNs, dates or numbers like "978-0-7546-3404-1".
+    private val LEAD_NUM = Regex("^\\s*(\\d{1,4})\\s*[.):]\\s+\\p{L}")
+    // Links inside these are never chapter lists (Wikipedia references, footnotes, navboxes…).
+    private val NOT_CONTENT = Regex("reference|reflist|refbegin|footnote|citation|navbox|catlinks|" +
+        "mw-references|infobox|sistersitebox|authority-control|comment", RegexOption.IGNORE_CASE)
     private val WORDS = listOf("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
         "ten", "eleven", "twelve")
     private val ROMAN = mapOf('I' to 1, 'V' to 5, 'X' to 10, 'L' to 50, 'C' to 100, 'D' to 500, 'M' to 1000)
@@ -61,13 +67,37 @@ object Detect {
 
     private data class Anchor(val el: Element, val url: String, val text: String)
 
+    private fun inNonContent(a: Element) = a.parents().any { p ->
+        p.tagName() in setOf("cite", "sup") || NOT_CONTENT.containsMatchIn(p.className() + " " + p.id())
+    }
+
     private fun anchors(doc: Document, skipLayout: Boolean = true): List<Anchor> =
         doc.select("a[href]").mapNotNull { a ->
             if (skipLayout && a.parents().any { it.tagName() in setOf("header", "footer") }) return@mapNotNull null
             val u = Urls.absolutize(doc.location(), a.attr("href")) ?: return@mapNotNull null
-            if (!Urls.sameSite(u, doc.location())) return@mapNotNull null
+            if (!Urls.sameSite(u, doc.location()) || !Urls.isLikelyPage(u) || inNonContent(a)) return@mapNotNull null
             Anchor(a, u, textOf(a))
         }
+
+    /**
+     * Links worth following in "follow every link" mode: inside the page's content, same site, real pages,
+     * not navigation/footers/sidebars/references. Document order, de-duplicated.
+     */
+    fun contentLinks(doc: Document): List<Pair<String, String>> {
+        val here = Urls.normalize(doc.location())
+        val seen = HashSet<String>()
+        return doc.select("a[href]").mapNotNull { a ->
+            val u = Urls.absolutize(doc.location(), a.attr("href")) ?: return@mapNotNull null
+            if (!Urls.sameSite(u, doc.location()) || !Urls.isLikelyPage(u) || inNonContent(a)) return@mapNotNull null
+            if (a.parents().any { p ->
+                    p.tagName() in setOf("header", "footer", "nav", "aside", "menu") ||
+                        Extractor.NEG_RE.containsMatchIn(p.className() + " " + p.id())
+                }) return@mapNotNull null
+            val key = Urls.normalize(u)
+            if (key == here || !seen.add(key)) return@mapNotNull null
+            u to textOf(a)
+        }
+    }
 
     private fun container(a: Element, depth: Int): Element? {
         var found = 0
@@ -140,6 +170,7 @@ object Detect {
             if (seen.add(key)) links += a.url to a.text
         }
         if (links.isEmpty()) return null
+        val partWords = group.count { PART_SEARCH.containsMatchIn(it.text) } * 2 >= group.size
         // Some sites list newest first: restore reading order when numbers clearly descend.
         val nums = links.mapNotNull { parseNum(it.second) }
         if (nums.size >= maxOf(2, (0.7 * links.size).toInt())) {
@@ -147,7 +178,7 @@ object Detect {
             val up = nums.zipWithNext().count { (x, y) -> y > x }
             if (down > up) links = links.asReversed().toMutableList()
         }
-        return Hub(links, selfListed)
+        return Hub(links, selfListed, partWords = partWords)
     }
 
     // ------------------------------------------------------------ pagination

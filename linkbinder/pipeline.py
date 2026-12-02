@@ -5,7 +5,7 @@ import gc
 import re
 import threading
 from pathlib import Path
-from typing import Callable, List
+from typing import Callable, List, Optional
 
 from .core.crawler import Crawler, ProgressFn
 from .models import Settings
@@ -25,11 +25,16 @@ def output_path_for(settings: Settings) -> Path:
 
 
 def run_job(urls: List[str], settings: Settings, scratch: ScratchSpace, log: Callable[[str], None],
-            progress: ProgressFn, cancel: threading.Event, renderer=None) -> Path:
+            progress: ProgressFn, cancel: threading.Event, renderer=None,
+            warnings_out: Optional[List[str]] = None) -> Path:
     crawler = Crawler(settings, scratch, log, progress, cancel, renderer=renderer)
     items = []
     try:
-        items = crawler.run(urls)
+        try:
+            items = crawler.run(urls)
+        finally:
+            if warnings_out is not None:
+                warnings_out.extend(crawler.warnings)
         if cancel.is_set():
             from .core.fetcher import Cancelled
             raise Cancelled()

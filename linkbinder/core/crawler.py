@@ -8,7 +8,7 @@ from ..security.scratch import ScratchSpace
 from .detect import Hub, detect_hub, find_next, strip_part_suffix
 from .document import Document
 from .extractor import Extracted, extract
-from .fetcher import Cancelled, Fetcher
+from .fetcher import Cancelled, Fetcher, RateLimited
 from .urls import normalize_url
 
 # progress(item_index, item_total, part_index, part_total_or_None, message)
@@ -32,6 +32,8 @@ class Crawler:
         self._pages = 0
         self._item_idx = 0
         self._item_total = 0
+        self._rl_in_row = 0
+        self.warnings: List[str] = []  # flagged problems shown to the user after the run
 
     # ------------------------------------------------------------------ API
     def run(self, urls: List[str]) -> List[ItemResult]:
@@ -41,12 +43,17 @@ class Crawler:
             self.fetcher.check_cancel()
             self._item_idx = i
             self._pages = 0
+            self._rl_in_row = 0
             self.log(f"[{i + 1}/{len(urls)}] {url}")
             self.progress(i, len(urls), 0, None, f"Link {i + 1} of {len(urls)} — loading")
             try:
                 item = self._process(url)
             except Cancelled:
                 raise
+            except RateLimited as exc:
+                self._warn(f"{exc.host} refused to send pages (HTTP 429 Too Many Requests). Wait a while, or raise "
+                           f"the delay between requests, then try again.")
+                item = ItemResult(url=url, title=url, error=str(exc))
             except Exception as exc:
                 self.log(f"  ✗ Failed: {exc}")
                 item = ItemResult(url=url, title=url, error=str(exc))
@@ -65,12 +72,22 @@ class Crawler:
         self.progress(self._item_idx, self._item_total, part_idx, part_total,
                       f"Link {self._item_idx + 1} of {self._item_total} — {msg}")
 
+    def _warn(self, msg: str) -> None:
+        if msg not in self.warnings:
+            self.warnings.append(msg)
+        self.log(f"  ⚠ {msg}")
+
     def _budget_left(self) -> bool:
         return self._pages < self.s.max_pages_per_link
 
     def _load(self, url: str, visited: Set[str]) -> Tuple[Document, Extracted]:
         """Fetch + extract, falling back to a headless browser when little text comes back."""
-        page = self.fetcher.fetch(url)
+        try:
+            page = self.fetcher.fetch(url)
+            self._rl_in_row = 0
+        except RateLimited:
+            self._rl_in_row += 1
+            raise
         self._pages += 1
         visited.add(normalize_url(url))
         visited.add(normalize_url(page.final_url))
@@ -104,7 +121,8 @@ class Crawler:
                 is_hub = True
             elif hub.self_listed:
                 self.log("  · This page is one part of a listed series; following the chain from here.")
-            elif ex.text_len >= CONTENT_PAGE_MIN_TEXT and len(hub.links) <= 3:
+            # A long article is only an index when its links clearly say "Chapter/Part N".
+            elif ex.text_len >= CONTENT_PAGE_MIN_TEXT and (len(hub.links) <= 3 or not hub.part_words):
                 is_hub = False  # chapter page with prev/next chapter links
             else:
                 is_hub = True
@@ -122,7 +140,7 @@ class Crawler:
         index_doc, pages = doc, 1
         while pages < MAX_HUB_INDEX_PAGES and self._budget_left():
             nxt = find_next(index_doc, "", visited, known)
-            if not nxt:
+            if not nxt or not self.fetcher.allowed_by_robots(nxt):
                 break
             self._report(0, None, f"reading index page {pages + 1}")
             page = self.fetcher.fetch(nxt)
@@ -160,12 +178,21 @@ class Crawler:
             if not self._budget_left():
                 self.log(f"  ! Reached the limit of {self.s.max_pages_per_link} pages for this link; stopping.")
                 break
+            if not self.fetcher.allowed_by_robots(u):
+                self.log(f"  · Skipped (the site's robots.txt asks crawlers not to open it): {u}")
+                continue
             self._report(j, total, f"part {j + 1} of {total}")
             self.log(f"  → Part {j + 1}/{total}: {label or u}")
             try:
                 item.parts.append(self._load_part(u, label, visited, known))
             except Cancelled:
                 raise
+            except RateLimited as exc:
+                item.parts.append(Part(title=label or u, url=u, error=str(exc)))
+                if self._rl_in_row >= 2:
+                    self._warn(f"{exc.host} keeps refusing requests (HTTP 429 Too Many Requests), so this link was "
+                               f"stopped early. Wait a while, or raise the delay between requests, then try again.")
+                    break
             except Exception as exc:
                 self.log(f"    ✗ {exc}")
                 item.parts.append(Part(title=label or u, url=u, error=str(exc)))
@@ -181,7 +208,7 @@ class Crawler:
         cur, cur_title, hops = doc, ex.title, 0
         while hops < MAX_CHAIN_PER_PART and self._budget_left():
             nxt = find_next(cur, self.s.next_selector, visited, hub_links, cur_title, log=self.log)
-            if not nxt:
+            if not nxt or not self.fetcher.allowed_by_robots(nxt):
                 break
             hops += 1
             self.log(f"    → continuation page {hops + 1}")
@@ -199,7 +226,7 @@ class Crawler:
         while self._budget_left():
             self.fetcher.check_cancel()
             nxt = find_next(cur, self.s.next_selector, visited, set(), cur_title, log=self.log)
-            if not nxt:
+            if not nxt or not self.fetcher.allowed_by_robots(nxt):
                 break
             n += 1
             self._report(n - 1, None, f"part {n}")
@@ -211,6 +238,8 @@ class Crawler:
             except Exception as exc:
                 self.log(f"    ✗ {exc}")
                 item.parts.append(Part(title=f"Part {n}", url=nxt, error=str(exc)))
+                if isinstance(exc, RateLimited):
+                    self._warn(f"{exc.host} refused more pages (HTTP 429 Too Many Requests); the chain was cut short.")
                 break
             cur_title = ex2.title
             item.parts.append(Part(title=ex2.title, url=cur.url, blocks=list(ex2.blocks)))

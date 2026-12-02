@@ -48,6 +48,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.linkbinder.MainViewModel
+import app.linkbinder.engine.FollowDecision
 
 @Composable
 fun BuildScreen(vm: MainViewModel, notify: (String) -> Unit) {
@@ -115,6 +116,8 @@ fun BuildScreen(vm: MainViewModel, notify: (String) -> Unit) {
                     val c = vm.crawl
                     SettingSwitch("Render JavaScript pages", c.renderJs, { vm.crawl = c.copy(renderJs = it) },
                         hint = "Uses the phone's built-in browser engine for pages that need it")
+                    SettingSwitch("Respect robots.txt", c.respectRobots, { vm.crawl = c.copy(respectRobots = it) },
+                        hint = "Skip pages a site asks crawlers not to open (recommended; links you add are always opened)")
                     SettingText("Sub-part links (CSS or XPath)", c.linkSelector, { vm.crawl = c.copy(linkSelector = it) }, "auto")
                     SettingText("Content body (CSS or XPath)", c.contentSelector, { vm.crawl = c.copy(contentSelector = it) }, "auto")
                     SettingText("Next-page link (CSS or XPath)", c.nextSelector, { vm.crawl = c.copy(nextSelector = it) }, "auto")
@@ -124,6 +127,21 @@ fun BuildScreen(vm: MainViewModel, notify: (String) -> Unit) {
                         { it.toInt().toString() }, { vm.crawl = c.copy(maxPagesPerLink = it.toInt()) })
                     SettingSlider("Retries on network errors", c.retries.toFloat(), 0f..6f, 1f,
                         { it.toInt().toString() }, { vm.crawl = c.copy(retries = it.toInt()) })
+                }
+            }
+        }
+
+        item {
+            OutlinedCard(shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, Border), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
+                    val c = vm.crawl
+                    SettingSwitch("Follow every link on the page", c.followLinks, { vm.crawl = c.copy(followLinks = it) },
+                        hint = if (c.followLinks) "Opens each link in the page's content one by one, in order"
+                        else "Off: chapter lists and “next” links are detected automatically. Keep off for Wikipedia-style sites.",
+                        enabled = !vm.running)
+                    if (c.followLinks) SettingSlider("How deep to follow", c.followDepth.toFloat(), 1f..3f, 1f,
+                        { if (it.toInt() == 1) "1 · links on the page" else "${it.toInt()} · links of links" },
+                        { vm.crawl = c.copy(followDepth = it.toInt()) }, enabled = !vm.running)
                 }
             }
         }
@@ -175,6 +193,51 @@ fun BuildScreen(vm: MainViewModel, notify: (String) -> Unit) {
         title = { Text("Clear queue?") }, text = { Text("Remove all ${vm.queue.size} links from the queue.") },
         confirmButton = { TextButton(onClick = { vm.clearQueue(); confirmClear = false }) { Text("Clear") } },
         dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } },
+        containerColor = Color.White,
+    )
+
+    // The crawler is paused, waiting for a decision about a page with lots of links.
+    vm.linkWarning?.let { w ->
+        val host = w.url.substringAfter("://").substringBefore('/')
+        AlertDialog(
+            onDismissRequest = { },
+            title = { Text("⚠ This page has a lot of links") },
+            text = {
+                Column {
+                    Text(
+                        "$host links to ${w.links} other pages" +
+                            (if (w.depth > 1) ", and following them ${w.depth} levels deep could mean about " +
+                                "${if (w.estimate >= 1_000_000) "a million" else "%,d".format(w.estimate)} pages" else "") +
+                            ". Sites like Wikipedia link to almost everything, so this can take very long or never really end." +
+                            "\n\nWhat should LinkBinder do?",
+                        fontSize = 14.sp,
+                    )
+                    Column(Modifier.padding(top = 12.dp)) {
+                        Button(onClick = { vm.answerLinkWarning(FollowDecision.FIRST_N) }, modifier = Modifier.fillMaxWidth()) {
+                            Text("Follow only the first ${w.firstN} links")
+                        }
+                        OutlinedButton(onClick = { vm.answerLinkWarning(FollowDecision.THIS_PAGE_ONLY) },
+                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) { Text("Don't follow — this page only") }
+                        OutlinedButton(onClick = { vm.answerLinkWarning(FollowDecision.ALL_UP_TO_LIMIT) },
+                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) { Text("Follow all (stop at ${w.limit} pages)") }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { vm.answerLinkWarning(FollowDecision.CANCEL) }) { Text("Cancel run", color = Bad) } },
+            containerColor = Color.White,
+        )
+    }
+
+    // Flagged problems from the run that just finished.
+    if (!vm.running && vm.runWarnings.isNotEmpty()) AlertDialog(
+        onDismissRequest = { vm.dismissWarnings() },
+        title = { Text("Heads-up") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                vm.runWarnings.forEach { Text("• $it", fontSize = 14.sp, modifier = Modifier.padding(bottom = 8.dp)) }
+            }
+        },
+        confirmButton = { TextButton(onClick = { vm.dismissWarnings() }) { Text("OK") } },
         containerColor = Color.White,
     )
 }

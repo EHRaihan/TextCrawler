@@ -10,7 +10,8 @@ from bs4 import Tag
 
 from .document import Document
 from .selectors import SelectorError, select_links
-from .urls import absolutize, loosely_similar, normalize_url, path_template, same_site, strictly_similar
+from .urls import (absolutize, is_likely_page, loosely_similar, normalize_url, path_template, same_site,
+                   strictly_similar)
 
 _PART_WORDS = (
     r"(?:part|chapter|chap\.?|ch\.?|episode|ep\.?|section|lesson|book|volume|vol\.?|installment|"
@@ -18,7 +19,11 @@ _PART_WORDS = (
 )
 _NUM = r"(\d{1,4}|(?-i:[IVXLCDM]{1,7})|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
 PART_SEARCH = re.compile(r"\b" + _PART_WORDS + r"\s*[#:.\-–—]?\s*" + _NUM + r"\b", re.I)
-LEAD_NUM_RE = re.compile(r"^\s*(\d{1,4})\s*[.):\-–—]\s*\S")
+# "1. Title" / "2) Title" -- but not ISBNs, dates or numbers like "978-0-7546-3404-1".
+LEAD_NUM_RE = re.compile(r"^\s*(\d{1,4})\s*[.):]\s+[^\W\d_]")
+# Links inside these are never chapter lists (Wikipedia references, footnotes, navboxes...).
+_NOT_CONTENT_RE = re.compile(r"reference|reflist|refbegin|footnote|citation|navbox|catlinks|"
+                             r"mw-references|infobox|sistersitebox|authority-control|comment", re.I)
 
 _WORD_NUMS = {w: i for i, w in enumerate(
     "zero one two three four five six seven eight nine ten eleven twelve".split())}
@@ -91,6 +96,15 @@ class Hub:
     links: List[Tuple[str, str]] = field(default_factory=list)  # (url, label) in reading order
     self_listed: bool = False
     by_selector: bool = False
+    part_words: bool = False  # most links say "Chapter/Part N" (strong signal)
+
+
+def _in_non_content(a: Tag) -> bool:
+    for p in a.parents:
+        if isinstance(p, Tag) and p.name not in ("html", "[document]"):
+            if p.name in ("cite", "sup") or _NOT_CONTENT_RE.search(_sig(p)):
+                return True
+    return False
 
 
 def _anchors(doc: Document, skip_layout: bool = True):
@@ -99,7 +113,7 @@ def _anchors(doc: Document, skip_layout: bool = True):
         if skip_layout and a.find_parent(["header", "footer"]):
             continue
         u = absolutize(doc.base_url, a.get("href"))
-        if not u or not same_site(u, doc.url):
+        if not u or not same_site(u, doc.url) or not is_likely_page(u) or _in_non_content(a):
             continue
         out.append((a, u, _text_of(a)))
     return out
@@ -203,7 +217,8 @@ def detect_hub(doc: Document, selector: str = "", log=None) -> Optional[Hub]:
         up = sum(1 for x, y in zip(known, known[1:]) if y > x)
         if down > up:
             links.reverse()
-    return Hub(links=links, self_listed=self_listed)
+    part_words = sum(1 for _a, _u, t in group if PART_SEARCH.search(t)) * 2 >= len(group)
+    return Hub(links=links, self_listed=self_listed, part_words=part_words)
 
 
 # ---------------------------------------------------------------- pagination

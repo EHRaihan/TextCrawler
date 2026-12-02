@@ -33,4 +33,10 @@ data class CrawlSettings(
     val renderJs: Boolean = true,
     val userAgent: String = DEFAULT_USER_AGENT,
     val maxPagesPerLink: Int = 300,
+    /** Open every link in the page's content one by one (instead of auto-detecting parts). */
+    val followLinks: Boolean = false,
+    /** 1 = links on the page; 2 = also links on those pages; 3 = one level more. */
+    val followDepth: Int = 1,
+    /** Skip pages the site's robots.txt asks crawlers not to open. */
+    val respectRobots: Boolean = true,
 )

@@ -9,6 +9,7 @@ has it installed. Browser profiles live in the wiped scratch folder.
 
 import random
 import re
+import urllib.robotparser
 import threading
 import time
 from dataclasses import dataclass
@@ -22,6 +23,8 @@ from ..models import Settings
 from ..security.scratch import ScratchSpace
 from . import headless
 from .document import make_soup
+from .urls import host_key
+from urllib.parse import urlsplit
 
 RETRY_STATUS = {408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 524}
 
@@ -52,6 +55,14 @@ class FetchError(Exception):
 
 class BrowserUnavailable(Exception):
     pass
+
+
+class RateLimited(FetchError):
+    """The site kept answering HTTP 429 'Too Many Requests' even after slowing down."""
+
+    def __init__(self, host: str):
+        super().__init__(f"{host} is refusing requests (HTTP 429 Too Many Requests)")
+        self.host = host
 
 
 @dataclass
@@ -100,6 +111,8 @@ class Fetcher:
         self._browser_failed = False
         self._headless_failed = False
         self._announced_browser = False
+        self._slow = {}     # host -> extra seconds between requests after HTTP 429
+        self._robots = {}   # origin -> RobotFileParser (or None = allow all)
 
         self.session = requests.Session()
         self.session.headers.update(
@@ -125,10 +138,11 @@ class Fetcher:
             if self.cancel.wait(min(remaining, 0.2)):
                 raise Cancelled()
 
-    def _polite_wait(self) -> None:
+    def _polite_wait(self, url: str = "") -> None:
         if self._last_request:
             jitter = random.uniform(0, 0.25 * self.settings.delay) if self.settings.delay > 0 else 0
-            wait = self._last_request + self.settings.delay + jitter - time.monotonic()
+            extra = self._slow.get(host_key(url), 0.0) if url else 0.0
+            wait = self._last_request + self.settings.delay + jitter + extra - time.monotonic()
             if wait > 0:
                 self._sleep(wait)
         self._last_request = time.monotonic()
@@ -175,14 +189,18 @@ class Fetcher:
         last_error: Optional[Exception] = None
         for attempt in range(1, attempts + 1):
             self.check_cancel()
-            self._polite_wait()
+            self._polite_wait(url)
             try:
                 resp = self.session.get(url, timeout=self.settings.timeout, allow_redirects=True)
+                if resp.status_code == 429:
+                    self._note_rate_limited(url)
                 if resp.status_code in RETRY_STATUS and attempt < attempts:
                     wait = self._retry_after(resp) or min(2 ** attempt, 30)
                     self.log(f"  · HTTP {resp.status_code}; retry {attempt}/{attempts - 1} in {wait:.0f}s")
                     self._sleep(wait)
                     continue
+                if resp.status_code == 429:
+                    raise RateLimited(host_key(url))
                 if resp.status_code >= 400:
                     raise FetchError(f"HTTP {resp.status_code} for {url}")
                 ctype = resp.headers.get("Content-Type", "").lower()
@@ -199,6 +217,33 @@ class Fetcher:
             except requests.RequestException as exc:
                 raise FetchError(f"{type(exc).__name__}: {exc}") from exc
         raise FetchError(f"Failed after {attempts} attempt(s): {last_error}")
+
+    def _note_rate_limited(self, url: str) -> None:
+        host = host_key(url)
+        nxt = min(60.0, max(5.0, self._slow.get(host, 0.0) * 2))
+        if nxt != self._slow.get(host):
+            self._slow[host] = nxt
+            self.log(f"  ! {host} is limiting requests (HTTP 429) — slowing down to "
+                     f"{nxt + self.settings.delay:.0f}s between pages.")
+
+    def allowed_by_robots(self, url: str) -> bool:
+        """robots.txt check for pages the crawler discovers (links the user adds are always fetched)."""
+        if not getattr(self.settings, "respect_robots", True):
+            return True
+        s = urlsplit(url)
+        origin = f"{s.scheme}://{s.netloc}"
+        if origin not in self._robots:
+            parser = None
+            try:
+                r = self.session.get(origin + "/robots.txt", timeout=min(10, self.settings.timeout))
+                if r.status_code == 200 and r.text.strip():
+                    parser = urllib.robotparser.RobotFileParser()
+                    parser.parse(r.text.splitlines())
+            except requests.RequestException:
+                parser = None
+            self._robots[origin] = parser
+        parser = self._robots[origin]
+        return True if parser is None else parser.can_fetch("LinkBinder", url) and parser.can_fetch("*", url)
 
     @staticmethod
     def _retry_after(resp) -> Optional[float]:

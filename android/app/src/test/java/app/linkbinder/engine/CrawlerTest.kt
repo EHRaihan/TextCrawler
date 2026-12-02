@@ -52,7 +52,39 @@ class CrawlerTest {
             "/serial/part-1.html" to page("Serial - Part 1", para("SER1"), "<div class='post-nav'><a href='part-2.html'>Next Part »</a></div>"),
             "/serial/part-2.html" to page("Serial - Part 2", para("SER2"), "<div class='post-nav'><a href='part-3.html'>Next Part »</a></div>"),
             "/serial/part-3.html" to page("Serial - Part 3", para("SER3"), "<div class='post-nav'><a href='part-1.html'>Back to start</a></div>"),
-        )
+
+            // Wikipedia-like article: long text plus a references list full of ISBN links (the bug from the phone).
+            "/wiki/Cruiser" to page("Chilean cruiser", para("WIKI", 14) +
+                "<h2>References</h2><div class='reflist'><ol class='references'>" +
+                (1..15).joinToString("") { "<li><cite>A book. <a href='/wiki/Special:BookSources/978-0-7546-34$it-1'>978-0-7546-34$it-1</a></cite></li>" } +
+                "</ol></div>"),
+
+            // robots.txt blocks /private/: that part must be skipped, the others kept.
+            "/robots.txt" to "User-agent: *\nDisallow: /private/\n",
+            "/rb/index.html" to page("Robots Book", "<p>Index.</p><ol><li><a href='/rb/ch1.html'>Chapter 1: One</a></li>" +
+                "<li><a href='/private/ch2.html'>Chapter 2: Two</a></li><li><a href='/rb/ch3.html'>Chapter 3: Three</a></li></ol>"),
+            "/rb/ch1.html" to page("Chapter 1: One", para("RB1")),
+            "/private/ch2.html" to page("Chapter 2: Two", para("RB2")),
+            "/rb/ch3.html" to page("Chapter 3: Three", para("RB3")),
+
+            // Follow-every-link mode: root links to a, b, c (and a links to a1); nav links must be ignored.
+            "/fl/root.html" to page("Follow Root", para("ROOT", 2) +
+                "<p>See <a href='/fl/a.html'>Alpha</a>, <a href='/fl/b.html'>Beta</a> and <a href='/fl/c.html'>Gamma</a>.</p>",
+                "<nav><a href='/fl/navonly.html'>Nav only</a></nav>"),
+            "/fl/a.html" to page("Alpha", para("ALPHA", 2) + "<p>Deeper: <a href='/fl/a1.html'>Alpha One</a>.</p>"),
+            "/fl/b.html" to page("Beta", para("BETA", 2)),
+            "/fl/c.html" to page("Gamma", para("GAMMA", 2)),
+            "/fl/a1.html" to page("Alpha One", para("ALPHAONE", 2)),
+            "/fl/navonly.html" to page("Nav", para("NAVONLY", 2)),
+
+            // A page with 60 links: follow mode must stop and ask first.
+            "/many/index.html" to page("Many Links", para("MANY", 2) + "<ul class='list'>" +
+                (1..60).joinToString("") { "<li><a href='/many/p$it.html'>Item $it topic</a></li>" } + "</ul>"),
+
+            // Chapters that are always rate-limited (served as 429 below).
+            "/limited/index.html" to page("Limited Book", "<p>Index.</p><ol>" +
+                (1..5).joinToString("") { "<li><a href='/limited/ch$it.html'>Chapter $it: Limited</a></li>" } + "</ol>"),
+        ) + (1..60).associate { "/many/p$it.html" to page("Many page $it", para("MP$it", 1)) }
 
         /** Minimal HTTP/1.0 server on plain sockets (com.sun.net.httpserver isn't on Android's classpath). */
         private fun serve(socket: Socket) {
@@ -63,7 +95,9 @@ class CrawlerTest {
             val path = requestLine.split(" ").getOrNull(1) ?: "/"
             val body = SITE[path]
             val out = s.getOutputStream()
-            if (body == null) {
+            if (path.startsWith("/limited/ch")) {
+                out.write("HTTP/1.0 429 Too Many Requests\r\nRetry-After: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+            } else if (body == null) {
                 out.write("HTTP/1.0 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
             } else {
                 val bytes = body.toByteArray(Charsets.UTF_8)
@@ -142,5 +176,72 @@ class CrawlerTest {
         assertEquals(null, Urls.coerceUserUrl("not a url"))
         assertEquals(4, Detect.parseNum("Chapter IV: Storm"))
         assertEquals("My Story", Detect.stripPartSuffix("My Story - Part 2"))
+        assertEquals(null, Detect.parseNum("978-0-7546-3404-1"))
+        assertFalse(Urls.isLikelyPage("https://en.wikipedia.org/wiki/Special:BookSources/978-0"))
+        assertTrue(Urls.isLikelyPage("https://en.wikipedia.org/wiki/Chilean_cruiser_Esmeralda_(1883)"))
+        assertFalse(Urls.isLikelyPage("https://example.com/file.pdf"))
+    }
+
+    private fun crawler(s: CrawlSettings, logs: MutableList<String> = mutableListOf(),
+                        confirm: (suspend (LinkWarning) -> FollowDecision)? = null) =
+        Crawler(s.copy(delaySec = 0.0, retries = 0, timeoutSec = 10, renderJs = false), { logs += it },
+            { _, _, _, _, _ -> }, null, confirm)
+
+    @Test
+    fun wikipediaStyleArticleIsNotMistakenForAChapterList() = runBlocking {
+        val items = crawler(CrawlSettings()).run(listOf("$base/wiki/Cruiser"))
+        assertEquals("ISBN reference links must not become parts", 1, items[0].parts.size)
+        assertTrue(text(items[0]).contains("WIKI paragraph 14"))
+    }
+
+    @Test
+    fun robotsTxtIsRespectedForDiscoveredPages() = runBlocking {
+        val logs = mutableListOf<String>()
+        val on = crawler(CrawlSettings(), logs).run(listOf("$base/rb/index.html"))
+        assertEquals(listOf("Chapter 1: One", "Chapter 3: Three"), on[0].parts.map { it.title })
+        assertTrue(logs.any { "robots.txt" in it })
+        val off = crawler(CrawlSettings(respectRobots = false)).run(listOf("$base/rb/index.html"))
+        assertEquals(3, off[0].parts.size)
+    }
+
+    @Test
+    fun robotsRules() {
+        val r = Robots.parse("User-agent: *\nDisallow: /private/\nAllow: /private/ok\nDisallow: /*.pdf$\n")
+        assertFalse(r.allows("/private/x"))
+        assertTrue(r.allows("/private/ok/page"))
+        assertFalse(r.allows("/docs/a.pdf"))
+        assertTrue(r.allows("/docs/a.pdf?x=1"))
+        assertTrue(r.allows("/public"))
+    }
+
+    @Test
+    fun followEveryLinkDepth1And2() = runBlocking {
+        val d1 = crawler(CrawlSettings(followLinks = true, followDepth = 1)).run(listOf("$base/fl/root.html"))
+        assertEquals(listOf("Follow Root", "Alpha", "Beta", "Gamma"), d1[0].parts.map { it.title })
+        val d2 = crawler(CrawlSettings(followLinks = true, followDepth = 2)).run(listOf("$base/fl/root.html"))
+        // depth-first, in reading order: Alpha, then the page Alpha links to, then Beta, Gamma
+        assertEquals(listOf("Follow Root", "Alpha", "Alpha One", "Beta", "Gamma"), d2[0].parts.map { it.title })
+        assertFalse("nav links must not be followed", text(d2[0]).contains("NAVONLY"))
+    }
+
+    @Test
+    fun manyLinksTriggerTheWarningAndFirstNIsHonoured() = runBlocking {
+        var asked: LinkWarning? = null
+        val items = crawler(CrawlSettings(followLinks = true), confirm = { w -> asked = w; FollowDecision.FIRST_N })
+            .run(listOf("$base/many/index.html"))
+        assertNotNull("the user must be asked first", asked)
+        assertEquals(60, asked!!.links)
+        assertEquals(1 + Crawler.FIRST_N, items[0].parts.size)
+        val only = crawler(CrawlSettings(followLinks = true), confirm = { FollowDecision.THIS_PAGE_ONLY })
+            .run(listOf("$base/many/index.html"))
+        assertEquals(1, only[0].parts.size)
+    }
+
+    @Test
+    fun rateLimitedSiteIsFlaggedAndStoppedEarly() = runBlocking {
+        val c = crawler(CrawlSettings())
+        val items = c.run(listOf("$base/limited/index.html"))
+        assertTrue("stopped before trying every chapter", items[0].parts.size < 5)
+        assertTrue(c.warnings.any { "429" in it })
     }
 }

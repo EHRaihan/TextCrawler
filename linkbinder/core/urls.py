@@ -77,6 +77,19 @@ def _dir_and_leaf(url: str):
 _SEQ_HINT = re.compile(r"\d|part|chapter|chap|page|episode|section|lesson", re.I)
 
 
+_NON_PAGE = re.compile(r"\.(pdf|jpe?g|png|gif|webp|svg|zip|rar|7z|gz|mp3|mp4|m4a|webm|avi|mov|epub|mobi|"
+                       r"docx?|xlsx?|pptx?|exe|apk|dmg|iso)$", re.I)
+_NON_CONTENT_PATH = re.compile(r"/(Special|Talk|User|User_talk|File|Help|Template|Category|Portal|Wikipedia):|"
+                               r"[?&](action|oldid|diff|printable|returnto)=|/w/index\.php|"
+                               r"/(login|signin|signup|register|cart|checkout)\b", re.I)
+
+
+def is_likely_page(url: str) -> bool:
+    """False for downloads, media and site-machinery pages (edit/history/login, wiki Special: pages...)."""
+    s = urlsplit(url)
+    return not _NON_PAGE.search(s.path) and not _NON_CONTENT_PATH.search(s.path + ("?" + s.query if s.query else ""))
+
+
 def strictly_similar(candidate: str, current: str) -> bool:
     """True when ``candidate`` plausibly continues ``current`` (same series/article)."""
     if not same_site(candidate, current):

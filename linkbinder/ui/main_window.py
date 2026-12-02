@@ -324,6 +324,9 @@ class MainWindow(QMainWindow):
         aform.addRow("Timeout", self.timeout)
         aform.addRow("Max pages per link", self.max_pages)
         aform.addRow("JavaScript pages", self.js_mode)
+        self.respect_robots = QCheckBox("Respect robots.txt (skip pages sites ask crawlers not to open)")
+        self.respect_robots.setChecked(True)
+        aform.addRow("", self.respect_robots)
         aform.addRow("User-Agent", self.user_agent)
         lay.addWidget(Collapsible("Advanced", adv, expanded=False))
 
@@ -710,6 +713,7 @@ class MainWindow(QMainWindow):
             js_mode=self.js_mode.currentData(),
             user_agent=self.user_agent.text().strip() or DEFAULT_USER_AGENT,
             max_pages_per_link=self.max_pages.value(),
+            respect_robots=self.respect_robots.isChecked(),
             doc_title=self.doc_title.text().strip(),
             password=password,
             output_dir=out_dir,
@@ -738,6 +742,7 @@ class MainWindow(QMainWindow):
         self.worker.log.connect(self._log)
         self.worker.progress.connect(self._on_progress)
         self.worker.done.connect(self._on_done)
+        self.worker.warnings.connect(self._on_warnings)
         self.worker.finished.connect(self._on_thread_finished)
         self._set_running(True)
         self.worker.start()
@@ -764,6 +769,9 @@ class MainWindow(QMainWindow):
             if error and error != "Cancelled.":
                 QMessageBox.warning(self, "Extraction failed", error)
             self._log(error or "Stopped.")
+
+    def _on_warnings(self, items: list):
+        QMessageBox.information(self, "Heads-up", "\n\n".join(f"• {w}" for w in items))
 
     def _on_thread_finished(self):
         if self.worker is not None:

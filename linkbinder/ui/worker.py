@@ -16,6 +16,7 @@ class ExtractionWorker(QThread):
     log = Signal(str)
     progress = Signal(int, str)   # 0..1000, status text
     done = Signal(str, str)       # pdf path ("" on failure), error message ("" on success)
+    warnings = Signal(list)       # flagged problems (rate limits, limits reached)
 
     def __init__(self, urls: List[str], settings: Settings, scratch: ScratchSpace, parent=None):
         super().__init__(parent)
@@ -41,7 +42,13 @@ class ExtractionWorker(QThread):
 
     def run(self) -> None:
         try:
-            path = run_job(self.urls, self.settings, self.scratch, self.log.emit, self._progress, self.cancel_event)
+            found: list = []
+            try:
+                path = run_job(self.urls, self.settings, self.scratch, self.log.emit, self._progress,
+                               self.cancel_event, warnings_out=found)
+            finally:
+                if found:
+                    self.warnings.emit(found)
             self.progress.emit(1000, "Done")
             self.done.emit(str(path), "")
         except Cancelled:

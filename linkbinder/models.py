@@ -55,6 +55,7 @@ class Settings:
     js_mode: str = "auto"  # "auto" | "always" | "never"
     user_agent: str = DEFAULT_USER_AGENT
     max_pages_per_link: int = 300
+    respect_robots: bool = True  # skip discovered pages a site's robots.txt disallows
     # Output
     doc_title: str = ""
     toc_include_parts: bool = False

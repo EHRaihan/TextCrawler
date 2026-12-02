@@ -135,7 +135,9 @@ fun SettingSlider(label: String, value: Float, range: ClosedFloatingPointRange<F
             Text(label, Modifier.weight(1f), color = if (enabled) Ink else Muted)
             Text(format(value), color = Muted)
         }
-        val steps = (((range.endInclusive - range.start) / step).toInt() - 1).coerceAtLeast(0)
+        val raw = (((range.endInclusive - range.start) / step).toInt() - 1).coerceAtLeast(0)
+        // Many steps = a row of tick dots (ugly); snap in code instead and draw a plain track.
+        val steps = if (raw > 12) 0 else raw
         Slider(value = value.coerceIn(range), onValueChange = { v ->
             onChange((Math.round(v / step) * step).coerceIn(range.start, range.endInclusive))
         }, valueRange = range, steps = steps, enabled = enabled)

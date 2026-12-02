@@ -6,6 +6,15 @@ import java.net.URL
 object Urls {
     private val BAD_SCHEMES = Regex("^(javascript|mailto|tel|data|sms|ftp|file):", RegexOption.IGNORE_CASE)
     private val SEQ_HINT = Regex("\\d|part|chapter|chap|page|episode|section|lesson", RegexOption.IGNORE_CASE)
+    private val NON_PAGE = Regex("\\.(pdf|jpe?g|png|gif|webp|svg|zip|rar|7z|gz|mp3|mp4|m4a|webm|avi|mov|epub|mobi|" +
+        "docx?|xlsx?|pptx?|exe|apk|dmg|iso)$", RegexOption.IGNORE_CASE)
+    private val NON_CONTENT_PATH = Regex("/(Special|Talk|User|User_talk|File|Help|Template|Category|Portal|Wikipedia):|" +
+        "[?&](action|oldid|diff|printable|returnto)=|/w/index\\.php|/(login|signin|signup|register|cart|checkout)\\b",
+        RegexOption.IGNORE_CASE)
+
+    /** False for downloads, media and site-machinery pages (edit/history/login, wiki Special: pages…). */
+    fun isLikelyPage(u: String): Boolean =
+        !NON_PAGE.containsMatchIn(parse(u)?.path ?: "") && !NON_CONTENT_PATH.containsMatchIn(pathQuery(u))
 
     private fun parse(u: String): URL? = try { URL(u.trim()) } catch (e: Exception) { null }
 

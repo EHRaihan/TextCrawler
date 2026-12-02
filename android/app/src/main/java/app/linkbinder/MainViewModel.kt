@@ -10,6 +10,8 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.linkbinder.engine.Crawler
+import app.linkbinder.engine.FollowDecision
+import app.linkbinder.engine.LinkWarning
 import app.linkbinder.engine.Urls
 import app.linkbinder.model.CrawlSettings
 import app.linkbinder.model.ItemResult
@@ -22,6 +24,7 @@ import app.linkbinder.platform.HistoryStore
 import app.linkbinder.platform.Prefs
 import app.linkbinder.platform.WebViewRenderer
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -52,6 +55,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val runLog = mutableStateListOf<String>()
     var lastPdf by mutableStateOf<Uri?>(null); private set
     var lastPdfName by mutableStateOf<String?>(null); private set
+
+    /** Shown while the crawler waits for a decision about following lots of links. */
+    var linkWarning by mutableStateOf<LinkWarning?>(null); private set
+    private var linkAnswer: CompletableDeferred<FollowDecision>? = null
+    /** Flagged problems from the last run (rate limits, link explosions, limits reached). */
+    val runWarnings = mutableStateListOf<String>()
 
     // History tab
     val history = mutableStateListOf<HistoryEntry>().apply { addAll(historyStore.load()) }
@@ -94,6 +103,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun remove(i: Int) { if (!running && i in queue.indices) queue.removeAt(i) }
     fun clearQueue() { if (!running) queue.clear() }
     fun clearRunLog() { if (!running) runLog.clear() }
+    fun dismissWarnings() = runWarnings.clear()
+
+    private suspend fun askAboutLinks(w: LinkWarning): FollowDecision = withContext(Dispatchers.Main) {
+        val answer = CompletableDeferred<FollowDecision>()
+        linkAnswer = answer
+        linkWarning = w
+        try { answer.await() } finally { linkWarning = null; linkAnswer = null }
+    }
+
+    fun answerLinkWarning(d: FollowDecision) { linkAnswer?.complete(d) }
 
     private fun log(line: String) {
         val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
@@ -113,6 +132,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val settings = crawl
         running = true; progress = 0f; status = "Starting…"; lastPdf = null; lastPdfName = null
         runLog.clear()
+        runWarnings.clear()
         log("Starting: ${urls.size} link(s) in queue order.")
         val started = System.currentTimeMillis()
         job = viewModelScope.launch {
@@ -130,8 +150,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     val p = ((item + frac) / maxOf(1, total)).coerceIn(0f, 1f) * 0.92f
                     viewModelScope.launch(Dispatchers.Main.immediate) { progress = p; status = msg }
-                }, if (settings.renderJs) renderer else null)
-                val items: List<ItemResult> = withContext(Dispatchers.IO) { crawler.run(urls) }
+                }, if (settings.renderJs) renderer else null, ::askAboutLinks)
+                val items: List<ItemResult> = try {
+                    withContext(Dispatchers.IO) { crawler.run(urls) }
+                } finally {
+                    runWarnings.addAll(crawler.warnings)
+                }
 
                 status = "Building PDF…"; progress = 0.94f
                 log("Building PDF…")

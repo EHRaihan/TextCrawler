@@ -19,7 +19,10 @@ import kotlin.math.min
 import kotlin.math.pow
 import kotlin.random.Random
 
-class FetchException(message: String) : Exception(message)
+open class FetchException(message: String) : Exception(message)
+
+/** The site kept answering HTTP 429 "Too Many Requests" even after slowing down. */
+class RateLimitedException(val host: String) : FetchException("$host is refusing requests (HTTP 429 Too Many Requests)")
 
 class Page(val url: String, val finalUrl: String, val doc: Document, val rendered: Boolean)
 
@@ -36,16 +39,46 @@ class Fetcher(
     private var lastRequest = 0L
     val canRender: Boolean get() = renderer != null && s.renderJs
 
+    /** Extra per-site delay (ms) added after a site answers HTTP 429 "Too Many Requests". */
+    private val slowDown = HashMap<String, Long>()
+    private val robotsCache = HashMap<String, Robots>()
+
     private class Resp(val code: Int, val body: ByteArray, val finalUrl: String, val contentType: String,
                        val charset: String?, val retryAfter: Double?)
 
-    private suspend fun politeWait() {
+    private suspend fun politeWait(url: String) {
         if (lastRequest != 0L) {
             val jitter = if (s.delaySec > 0) Random.nextDouble(0.0, 0.25 * s.delaySec) else 0.0
-            val wait = lastRequest + ((s.delaySec + jitter) * 1000).toLong() - System.currentTimeMillis()
+            val extra = slowDown[Urls.hostKey(url)] ?: 0L
+            val wait = lastRequest + ((s.delaySec + jitter) * 1000).toLong() + extra - System.currentTimeMillis()
             if (wait > 0) delay(wait)
         }
         lastRequest = System.currentTimeMillis()
+    }
+
+    private fun noteRateLimited(url: String) {
+        val host = Urls.hostKey(url)
+        val next = ((slowDown[host] ?: 0L) * 2).coerceIn(5_000L, 60_000L)
+        if (next != slowDown[host]) {
+            slowDown[host] = next
+            log("  ! $host is limiting requests (HTTP 429) — slowing down to ${(next / 1000) + s.delaySec.toLong()}s between pages.")
+        }
+    }
+
+    /** robots.txt check for pages the crawler discovers (the links you add yourself are always fetched). */
+    suspend fun allowedByRobots(url: String): Boolean {
+        if (!s.respectRobots) return true
+        val u = try { URL(url) } catch (e: Exception) { return true }
+        val origin = "${u.protocol}://${u.host}${if (u.port != -1) ":${u.port}" else ""}"
+        val rules = robotsCache[origin] ?: withContext(Dispatchers.IO) {
+            try {
+                val r = httpGet("$origin/robots.txt")
+                if (r.code == 200 && r.body.isNotEmpty()) Robots.parse(String(r.body, Charsets.UTF_8)) else Robots.ALLOW_ALL
+            } catch (e: Exception) {
+                Robots.ALLOW_ALL
+            }
+        }.also { robotsCache[origin] = it }
+        return rules.allows(Urls.pathQuery(url).ifEmpty { "/" })
     }
 
     suspend fun fetch(url: String, forceRender: Boolean = false): Page {
@@ -70,15 +103,17 @@ class Fetcher(
         var last: Exception? = null
         for (attempt in 1..attempts) {
             currentCoroutineContext().ensureActive()
-            politeWait()
+            politeWait(url)
             try {
                 val r = withContext(Dispatchers.IO) { httpGet(url) }
+                if (r.code == 429) noteRateLimited(url)
                 if (r.code in RETRY_STATUS && attempt < attempts) {
                     val wait = r.retryAfter ?: min(2.0.pow(attempt), 30.0)
                     log("  · HTTP ${r.code}; retry $attempt/${attempts - 1} in ${wait.toInt()}s")
                     delay((wait * 1000).toLong())
                     continue
                 }
+                if (r.code == 429) throw RateLimitedException(Urls.hostKey(url))
                 if (r.code >= 400) throw FetchException("HTTP ${r.code} for $url")
                 val ct = r.contentType.lowercase()
                 if (ct.isNotEmpty() && listOf("html", "xml", "text/plain").none { it in ct })
@@ -147,7 +182,7 @@ class Fetcher(
         var last: Exception? = null
         for (attempt in 1..attempts) {
             currentCoroutineContext().ensureActive()
-            politeWait()
+            politeWait(url)
             try {
                 val (finalUrl, html) = withTimeout(maxOf(10_000L, timeoutMs) + 20_000L) { r.render(url, timeoutMs) }
                 if (html.isNotBlank()) return Page(url, finalUrl, Jsoup.parse(html, finalUrl), true)
