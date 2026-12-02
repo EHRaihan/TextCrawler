@@ -68,9 +68,44 @@ def run_selftest(report_path: str) -> int:
     def browser():
         try:
             import playwright  # noqa: F401
-            return "Playwright bundled"
         except ImportError:
             return "not bundled (static pages only)"
+        import http.server
+        import threading
+        from .core.document import Document
+        from .core.extractor import extract
+        from .core.fetcher import Fetcher
+        from .models import Settings
+        from .security.scratch import ScratchSpace
+
+        page = (b"<!doctype html><html><body><div id='root'></div><script>setTimeout(function(){"
+                b"document.getElementById('root').innerHTML='<article><h1>JS</h1>'+"
+                b"'<p>JSRENDERED text that only exists after scripts run, long enough to count.</p>'.repeat(6)"
+                b"+'</article>';},500);</script></body></html>")
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(page)
+
+            def log_message(self, *a):
+                pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        scratch = ScratchSpace()
+        f = Fetcher(Settings(delay=0, js_mode="always", retries=0), scratch, lambda m: None, threading.Event())
+        try:
+            p = f.fetch(f"http://127.0.0.1:{srv.server_address[1]}/")
+            text = " ".join(b.text for b in extract(Document(p.final_url, p.html)).blocks)
+            assert p.rendered and "JSRENDERED" in text, "JavaScript content was not rendered"
+        finally:
+            f.close()
+            scratch.wipe()
+            srv.shutdown()
+        return "rendered a JavaScript page with the local browser"
 
     check("JS rendering", browser)
 
