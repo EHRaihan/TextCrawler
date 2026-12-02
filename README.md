@@ -10,6 +10,17 @@ traffic is to the pages you list.
 
 ---
 
+## ⬇️ Downloads
+
+| Platform | Link | |
+|---|---|---|
+| **Windows** | [LinkBinder.exe](https://github.com/EHRaihan/TextCrawler/releases/latest/download/LinkBinder.exe) | Double-click to run; no install. About 34 MB. |
+| **Android** | [LinkBinder.apk](https://github.com/EHRaihan/TextCrawler/releases/latest/download/LinkBinder.apk) | Open the link on your phone (see below). |
+
+Both are rebuilt by GitHub Actions on every push to `main` (`.github/workflows/build.yml`). The Windows `.exe` is
+self-tested on GitHub's Windows machine before it is published, including rendering a JavaScript page. The app
+isn't code-signed, so Windows SmartScreen may warn you; click **More info → Run anyway**.
+
 ## 📱 Android app
 
 **Download on your phone:** https://github.com/EHRaihan/TextCrawler/releases/latest/download/LinkBinder.apk
@@ -21,7 +32,7 @@ traffic is to the pages you list.
 The Android app uses the same extraction, PDF and encryption engine as the desktop app (`linkbinder/`). Its
 phone UI is in `linkbinder_mobile/` (BeeWare Toga). Finished PDFs are saved to **Downloads/LinkBinder** and can be
 opened or shared from the app. Every push to `main` rebuilds the APK on GitHub Actions
-(`.github/workflows/android.yml`) and publishes it as a new Release.
+(`.github/workflows/build.yml`) and publishes it as a new Release.
 
 JavaScript pages are supported. They are rendered on the phone with Android's built-in WebView (the Chrome
 engine), in the "Render JavaScript pages" box at the bottom of the app. The app waits until the page's text stops

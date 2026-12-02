@@ -1,7 +1,8 @@
-# Builds the Android APK on GitHub's servers and publishes it as a Release.
-# Phone download link (always the newest build):
+# Builds the Windows desktop app and the Android app on GitHub's servers and
+# publishes both in one Release. Download links (always the newest build):
+#   https://github.com/<you>/<repo>/releases/latest/download/LinkBinder.exe
 #   https://github.com/<you>/<repo>/releases/latest/download/LinkBinder.apk
-name: Android APK
+name: Build apps
 
 on:
   push:
@@ -12,7 +13,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: android-${{ github.ref }}
+  group: build-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -27,6 +28,37 @@ jobs:
         run: |
           python -m pip install -r requirements.txt
           python tests/smoke_test.py
+
+  windows:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build LinkBinder.exe
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt "pyinstaller>=6.3"
+          python -m PyInstaller --noconfirm --clean LinkBinder.spec
+          $mb = [math]::Round((Get-Item dist\LinkBinder.exe).Length / 1MB, 1)
+          "Built dist\LinkBinder.exe ($mb MB)"
+
+      - name: Self-test the packaged exe (parsing, PDF, AES-256, JavaScript via Edge)
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist\LinkBinder.exe -ArgumentList "--selftest", "selftest.txt" -PassThru -Wait
+          Get-Content selftest.txt
+          if ($p.ExitCode -ne 0) { throw "Self-test failed (exit $($p.ExitCode))" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LinkBinder-exe
+          path: dist/LinkBinder.exe
 
   android:
     needs: test
@@ -85,12 +117,35 @@ jobs:
           name: LinkBinder-apk
           path: LinkBinder.apk
 
-      - name: Publish release
+  release:
+    needs: [windows, android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+
+      - name: Publish release with both apps
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
-          tag="android-build-${{ github.run_number }}"
-          gh release create "$tag" LinkBinder.apk \
-            --title "LinkBinder for Android (build ${{ github.run_number }})" \
-            --notes "Tap LinkBinder.apk on your phone to download, then open it to install. Commit ${GITHUB_SHA::7}." \
+          ls -la out
+          tag="build-${{ github.run_number }}"
+          base="https://github.com/$REPO/releases/latest/download"
+          cat > notes.md <<EOF
+          **Windows:** download \`LinkBinder.exe\` and double-click it (no install needed).
+          JavaScript pages are rendered with the Edge already on your PC.
+
+          **Android:** open this link on your phone, then open the downloaded file to install
+          (uninstall an older build first): $base/LinkBinder.apk
+
+          Built from commit ${GITHUB_SHA::7}.
+          EOF
+          sed -i 's/^          //' notes.md
+          gh release create "$tag" out/LinkBinder.exe out/LinkBinder.apk \
+            --repo "$REPO" \
+            --title "LinkBinder (build ${{ github.run_number }})" \
+            --notes-file notes.md \
             --latest
