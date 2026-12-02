@@ -30,6 +30,16 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.zIndex
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -81,6 +91,9 @@ fun BuildScreen(vm: MainViewModel, notify: (String) -> Unit) {
     var showDetails by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<Int?>(null) }
     var scanAsk by remember { mutableStateOf(false) }
+    var draggingUrl by remember { mutableStateOf<String?>(null) }
+    var dragOffset by remember { mutableFloatStateOf(0f) }
+    val haptic = LocalHapticFeedback.current
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) notify(vm.importFile(uri))
     }
@@ -141,23 +154,26 @@ fun BuildScreen(vm: MainViewModel, notify: (String) -> Unit) {
             Panel {
                 vm.queue.forEachIndexed { i, q ->
                     if (i > 0) Divider()
-                    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = q.selected, onCheckedChange = { vm.toggle(i) }, enabled = !vm.running,
-                            colors = CheckboxDefaults.colors(checkedColor = Accent))
-                        Column(Modifier.weight(1f).clickable(enabled = !vm.running) { renaming = i }.padding(vertical = 6.dp)) {
-                            Text(q.title.ifBlank { q.url.substringAfter("://").substringAfter('/').ifBlank { q.url.substringAfter("://") } },
-                                maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp, fontWeight = FontWeight.Medium,
-                                color = if (q.selected) Ink else Muted)
-                            Text(Urls.hostKey(q.url).ifBlank { q.url }.replace(app.linkbinder.engine.LOCAL_HOST, "imported file"),
-                                maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp, color = Muted)
-                        }
-                        IconButton(onClick = { vm.move(i, -1) }, enabled = !vm.running && i > 0) { Icon(Icons.Filled.KeyboardArrowUp, "Move up", tint = Muted) }
-                        IconButton(onClick = { vm.move(i, +1) }, enabled = !vm.running && i < vm.queue.lastIndex) { Icon(Icons.Filled.KeyboardArrowDown, "Move down", tint = Muted) }
-                        IconButton(onClick = { vm.remove(i) }, enabled = !vm.running) { Icon(Icons.Filled.Close, "Remove", tint = Muted) }
-                    }
+                    key(q.url) { QueueRow(vm, q, dragging = draggingUrl == q.url, offset = if (draggingUrl == q.url) dragOffset else 0f,
+                        onRename = { renaming = vm.queue.indexOfFirst { it.url == q.url } },
+                        onDrag = { phase, dy, rowH ->
+                            when (phase) {
+                                0 -> { draggingUrl = q.url; dragOffset = 0f; haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+                                1 -> {
+                                    dragOffset += dy
+                                    val idx = vm.queue.indexOfFirst { it.url == q.url }
+                                    if (dragOffset > rowH * 0.6f && idx < vm.queue.lastIndex) {
+                                        vm.move(idx, +1); dragOffset -= rowH; haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    } else if (dragOffset < -rowH * 0.6f && idx > 0) {
+                                        vm.move(idx, -1); dragOffset += rowH; haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                }
+                                else -> { draggingUrl = null; dragOffset = 0f }
+                            }
+                        }) }
                 }
             }
-            Text("Tap a link to rename it in the headings and contents. Unticked links stay in the queue for later.",
+            Text("Drag ≡ to reorder. Tap a link to rename its chapter. Unticked links stay in the queue for later.",
                 color = Muted, fontSize = 12.sp, modifier = Modifier.padding(start = 4.dp, top = 4.dp))
         }
 
@@ -252,6 +268,11 @@ fun BuildScreen(vm: MainViewModel, notify: (String) -> Unit) {
                         Text(q.url, color = Muted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         OutlinedTextField(text, { text = it }, singleLine = true, placeholder = { Text("The page's own title", color = Muted) },
                             modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+                        Row(Modifier.padding(top = 4.dp)) {
+                            TextButton(onClick = { repeat(i) { k -> vm.move(i - k, -1) }; renaming = null }, enabled = i > 0) { Text("Move to top") }
+                            TextButton(onClick = { repeat(vm.queue.lastIndex - i) { k -> vm.move(i + k, +1) }; renaming = null },
+                                enabled = i < vm.queue.lastIndex) { Text("Move to bottom") }
+                        }
                     }
                 },
                 confirmButton = { TextButton(onClick = { vm.rename(i, text); renaming = null }) { Text("Save") } },
@@ -615,6 +636,44 @@ private fun VerifyDialog(url: String, onDone: () -> Unit, onCancel: () -> Unit) 
                     loadUrl(url)
                 }
             }, modifier = Modifier.fillMaxSize(), onRelease = { it.destroy() })
+        }
+    }
+}
+
+/** One queue row. [onDrag] gets (0 = start, 1 = move, 2 = end, delta y, row height in px) from the ≡ handle. */
+@Composable
+private fun QueueRow(vm: MainViewModel, q: app.linkbinder.model.QueueItem, dragging: Boolean, offset: Float,
+                     onRename: () -> Unit, onDrag: (Int, Float, Float) -> Unit) {
+    var rowH by remember { mutableFloatStateOf(150f) }
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 52.dp)
+            .onSizeChanged { rowH = it.height.toFloat() }
+            .zIndex(if (dragging) 1f else 0f)
+            .graphicsLayer { translationY = offset; shadowElevation = if (dragging) 8f else 0f }
+            .background(if (dragging) AccentMuted else CardBg),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Checkbox(checked = q.selected, onCheckedChange = { vm.toggle(vm.queue.indexOf(q)) }, enabled = !vm.running,
+            colors = CheckboxDefaults.colors(checkedColor = Accent))
+        Column(Modifier.weight(1f).clickable(enabled = !vm.running, onClick = onRename).padding(vertical = 6.dp)) {
+            Text(q.title.ifBlank { q.url.substringAfter("://").substringAfter('/').ifBlank { q.url.substringAfter("://") } },
+                maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                color = if (q.selected) Ink else Muted)
+            Text(Urls.hostKey(q.url).ifBlank { q.url }.replace(app.linkbinder.engine.LOCAL_HOST, "imported file"),
+                maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp, color = Muted)
+        }
+        IconButton(onClick = { vm.remove(vm.queue.indexOf(q)) }, enabled = !vm.running) { Icon(Icons.Filled.Close, "Remove", tint = Muted) }
+        // Drag handle: hold and move up/down to reorder.
+        Box(Modifier.size(44.dp).pointerInput(vm.running) {
+            if (vm.running) return@pointerInput
+            detectDragGestures(
+                onDragStart = { onDrag(0, 0f, rowH) },
+                onDragEnd = { onDrag(2, 0f, rowH) },
+                onDragCancel = { onDrag(2, 0f, rowH) },
+                onDrag = { change, amount -> change.consume(); onDrag(1, amount.y, rowH) },
+            )
+        }, contentAlignment = Alignment.Center) {
+            Icon(Icons.Filled.Menu, "Drag to reorder", tint = if (vm.running) Hairline else Muted)
         }
     }
 }
