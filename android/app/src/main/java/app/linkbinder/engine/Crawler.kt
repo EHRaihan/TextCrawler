@@ -35,6 +35,8 @@ class Crawler(
     private val siteRules: Map<String, CrawlSettings> = emptyMap(),
     cookies: ((String) -> String?)? = null,
     local: ((String) -> String?)? = null,
+    /** Suspends while the user has paused the run (called before every page). */
+    private val pauseGate: (suspend () -> Unit)? = null,
 ) {
     private var s = base
     private val fetcher = Fetcher(base, log, renderer, cookies, local)
@@ -121,6 +123,7 @@ class Crawler(
     }
 
     private suspend fun load(url: String, visited: MutableSet<String>): Pair<Document, Extracted> {
+        pauseGate?.invoke()
         val page = try {
             fetcher.fetch(url).also { rateLimitedInARow = 0 }
         } catch (e: RateLimitedException) {

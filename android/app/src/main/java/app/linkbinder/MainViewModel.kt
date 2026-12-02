@@ -56,6 +56,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
@@ -119,6 +120,9 @@ class MainViewModel private constructor(private val app: Application) {
 
     // ---------------------------------------------------------------- current run
     var running by mutableStateOf(false); private set
+    /** The user paused the run: the crawler waits before its next page. */
+    var paused by mutableStateOf(false); private set
+    private val pausedFlow = kotlinx.coroutines.flow.MutableStateFlow(false)
     var progress by mutableFloatStateOf(0f); private set
     var status by mutableStateOf(""); private set
     val runLog = mutableStateListOf<String>()
@@ -270,7 +274,7 @@ class MainViewModel private constructor(private val app: Application) {
     private fun setProgress(p: Float, msg: String) {
         scope.launch(Dispatchers.Main.immediate) { progress = p; status = msg }
         val now = System.currentTimeMillis()
-        if (now - lastNotify > 900) { lastNotify = now; CrawlService.update(app, msg, (p * 100).toInt()) }
+        if (now - lastNotify > 900 && !pausedFlow.value) { lastNotify = now; CrawlService.update(app, msg, (p * 100).toInt(), false) }
     }
 
     private fun crawler(settings: CrawlSettings): Crawler {
@@ -283,7 +287,7 @@ class MainViewModel private constructor(private val app: Application) {
                 else -> 0f
             }
             setProgress(((item + frac) / maxOf(1, total)).coerceIn(0f, 1f) * 0.85f, msg)
-        }, if (settings.renderJs) renderer else null, ::askAboutLinks, siteRules, cookies, local)
+        }, if (settings.renderJs) renderer else null, ::askAboutLinks, siteRules, cookies, local, pauseGate)
     }
 
     // ================================================================ test first link & hub scan
@@ -368,6 +372,7 @@ class MainViewModel private constructor(private val app: Application) {
             } finally {
                 withContext(NonCancellable + Dispatchers.Main) {
                     renderer.reset()
+                    pausedFlow.value = false; paused = false
                     running = false
                     CrawlService.stop(app)
                     val its = items
@@ -459,7 +464,24 @@ class MainViewModel private constructor(private val app: Application) {
         return null
     }
 
-    fun cancel() { job?.cancel(); status = "Cancelling…" }
+    fun cancel() { pausedFlow.value = false; paused = false; job?.cancel(); status = "Cancelling…" }
+
+    fun togglePause() {
+        if (!running) return
+        val p = !pausedFlow.value
+        pausedFlow.value = p; paused = p
+        val msg = if (p) "Paused — tap Resume to continue" else "Resuming…"
+        status = msg
+        CrawlService.update(app, msg, (progress * 100).toInt(), p)
+    }
+
+    private val pauseGate: suspend () -> Unit = {
+        if (pausedFlow.value) {
+            log("Paused.")
+            pausedFlow.first { !it }
+            log("Resumed.")
+        }
+    }
 
     private fun titleFor(urls: List<String>) =
         if (urls.size == 1) Urls.hostKey(urls[0]) else "${urls.size} links · ${Urls.hostKey(urls[0])}…"

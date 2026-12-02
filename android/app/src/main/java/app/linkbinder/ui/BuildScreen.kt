@@ -192,8 +192,13 @@ fun BuildScreen(vm: MainViewModel, notify: (String) -> Unit) {
                         Text("Build ${vm.format.label.substringBefore(',').substringBefore(" e-book")}${if (n > 0) " ($n)" else ""}",
                             fontWeight = FontWeight.SemiBold)
                     }
-                } else OutlinedButton(onClick = { vm.cancel() }, modifier = Modifier.fillMaxWidth().height(54.dp),
-                    shape = ButtonShape) { Text("Cancel") }
+                } else Row {
+                    OutlinedButton(onClick = { vm.togglePause() }, modifier = Modifier.weight(1f).height(54.dp),
+                        shape = ButtonShape) { Text(if (vm.paused) "Resume" else "Pause") }
+                    Gap(8)
+                    OutlinedButton(onClick = { vm.cancel() }, modifier = Modifier.weight(1f).height(54.dp),
+                        shape = ButtonShape) { Text("Cancel") }
+                }
                 if (vm.running) LinearProgressIndicator(
                     progress = { vm.progress }, color = Accent, trackColor = Hairline,
                     modifier = Modifier.fillMaxWidth().padding(top = 12.dp),

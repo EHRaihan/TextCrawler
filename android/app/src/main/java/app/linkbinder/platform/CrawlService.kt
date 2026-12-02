@@ -26,7 +26,11 @@ class CrawlService : Service() {
             MainViewModel.instance?.cancel()
             return START_NOT_STICKY
         }
-        val n = build(this, intent?.getStringExtra(EXTRA_TEXT) ?: "Starting…", -1)
+        if (intent?.action == ACTION_PAUSE) {
+            MainViewModel.instance?.togglePause()
+            return START_NOT_STICKY
+        }
+        val n = build(this, intent?.getStringExtra(EXTRA_TEXT) ?: "Starting…", -1, false)
         try {
             if (Build.VERSION.SDK_INT >= 29) startForeground(ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
             else startForeground(ID, n)
@@ -41,6 +45,7 @@ class CrawlService : Service() {
         private const val ID = 7
         private const val EXTRA_TEXT = "text"
         private const val ACTION_CANCEL = "app.linkbinder.CANCEL"
+        private const val ACTION_PAUSE = "app.linkbinder.PAUSE"
 
         private fun channel(context: Context) {
             val nm = context.getSystemService(NotificationManager::class.java)
@@ -51,11 +56,13 @@ class CrawlService : Service() {
                 })
         }
 
-        private fun build(context: Context, text: String, percent: Int): Notification {
+        private fun build(context: Context, text: String, percent: Int, paused: Boolean): Notification {
             channel(context)
             val open = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
             val cancel = PendingIntent.getService(context, 1, Intent(context, CrawlService::class.java).setAction(ACTION_CANCEL),
+                PendingIntent.FLAG_IMMUTABLE)
+            val pause = PendingIntent.getService(context, 2, Intent(context, CrawlService::class.java).setAction(ACTION_PAUSE),
                 PendingIntent.FLAG_IMMUTABLE)
             return Notification.Builder(context, CHANNEL)
                 .setSmallIcon(R.drawable.ic_notify)
@@ -65,6 +72,7 @@ class CrawlService : Service() {
                 .setOngoing(true)
                 .setContentIntent(open)
                 .setProgress(100, percent.coerceAtLeast(0), percent < 0)
+                .addAction(Notification.Action.Builder(null, if (paused) "Resume" else "Pause", pause).build())
                 .addAction(Notification.Action.Builder(null, "Cancel", cancel).build())
                 .build()
         }
@@ -74,8 +82,8 @@ class CrawlService : Service() {
             catch (e: Exception) { }
         }
 
-        fun update(context: Context, text: String, percent: Int) {
-            try { context.getSystemService(NotificationManager::class.java).notify(ID, build(context, text, percent)) }
+        fun update(context: Context, text: String, percent: Int, paused: Boolean = false) {
+            try { context.getSystemService(NotificationManager::class.java).notify(ID, build(context, text, percent, paused)) }
             catch (e: SecurityException) { }   // notifications not allowed: the run still works
         }
 
