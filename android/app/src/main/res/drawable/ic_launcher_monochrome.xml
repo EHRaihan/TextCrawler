@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Themed-icon version (Android 13+): single colour, so the page is drawn as an outline only. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:pivotX="54.5"
+        android:pivotY="50"
+        android:scaleX="1.05"
+        android:scaleY="1.05"
+        android:translateX="-0.5"
+        android:translateY="4">
+        <path android:strokeColor="#000000" android:strokeWidth="2.4" android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:pathData="M47,63 L41,70 L37,77 M51,64 L51,72 L48,79 M55,63 L62,70 L67,77 M33,52 Q28,45 25,44 M36,50 Q35,43 31,40 M38,55 L42,46" />
+        <path android:fillColor="#000000"
+            android:pathData="M58,61 a13,10 0 1,0 26,0 a13,10 0 1,0 -26,0 z M54,61 a3,2.5 0 1,0 6,0 a3,2.5 0 1,0 -6,0 z M43,60 a7.5,5.5 0 1,0 15,0 a7.5,5.5 0 1,0 -15,0 z M29,56 a7,7 0 1,0 14,0 a7,7 0 1,0 -14,0 z" />
+        <path android:strokeColor="#000000" android:strokeWidth="2.4" android:strokeLineJoin="round"
+            android:pathData="M41,27 L67,21 L72,45 L46,51 Z" />
+        <path android:strokeColor="#000000" android:strokeWidth="2" android:strokeLineCap="round"
+            android:pathData="M46,31 L64,27 M47,36 L65,32 M48,41 L60,38" />
+    </group>
+</vector>

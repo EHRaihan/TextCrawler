@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="512" height="512">
+  <!-- LinkBinder mark: an ant carrying a page. Ink on white; content kept inside the
+       central 66-unit safe zone so Android's adaptive-icon masks never clip it. -->
+  <rect width="108" height="108" fill="#FFFFFF"/>
+  <g transform="translate(-0.5,4) translate(54.5,50) scale(1.05) translate(-54.5,-50)">
+  <g fill="none" stroke="#111827" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+    <!-- legs -->
+    <path d="M47,63 L41,70 L37,77"/>
+    <path d="M51,64 L51,72 L48,79"/>
+    <path d="M55,63 L62,70 L67,77"/>
+    <!-- antennae -->
+    <path d="M33,52 Q28,45 25,44"/>
+    <path d="M36,50 Q35,43 31,40"/>
+    <!-- arm holding the page -->
+    <path d="M38,55 L42,46"/>
+  </g>
+  <g fill="#111827">
+    <!-- abdomen, petiole, thorax, head -->
+    <path d="M58,61 a13,10 0 1,0 26,0 a13,10 0 1,0 -26,0 z"/>
+    <path d="M54,61 a3,2.5 0 1,0 6,0 a3,2.5 0 1,0 -6,0 z"/>
+    <path d="M43,60 a7.5,5.5 0 1,0 15,0 a7.5,5.5 0 1,0 -15,0 z"/>
+    <path d="M29,56 a7,7 0 1,0 14,0 a7,7 0 1,0 -14,0 z"/>
+  </g>
+  <!-- the page it carries, tilted on its back -->
+  <path d="M41,27 L67,21 L72,45 L46,51 Z" fill="#FFFFFF" stroke="#111827" stroke-width="2.4" stroke-linejoin="round"/>
+  <g stroke="#111827" stroke-width="2" stroke-linecap="round">
+    <path d="M46,31 L64,27"/>
+    <path d="M47,36 L65,32"/>
+    <path d="M48,41 L60,38"/>
+  </g>
+  <!-- eye -->
+  <path d="M32.5,54 a1.6,1.6 0 1,0 3.2,0 a1.6,1.6 0 1,0 -3.2,0 z" fill="#FFFFFF"/>
+  </g>
+</svg>
