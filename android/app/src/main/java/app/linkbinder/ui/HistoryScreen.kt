@@ -49,7 +49,7 @@ fun HistoryScreen(vm: MainViewModel, notify: (String) -> Unit) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             Group("History settings") {
-                SettingSwitch("Keep a history of runs", vm.keepHistory, { vm.setKeepHistory(it) },
+                SettingSwitch("Keep a history of runs", vm.keepHistory, { vm.changeKeepHistory(it) },
                     hint = "Stored only on this phone. Turning it off deletes it.")
             }
         }

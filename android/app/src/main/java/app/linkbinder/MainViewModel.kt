@@ -62,7 +62,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun updateOptions(o: PdfOptions) { options = o; prefs.options = o }
     fun resetOptions() = updateOptions(PdfOptions(password = options.password))
 
-    fun setKeepHistory(on: Boolean) {
+    fun changeKeepHistory(on: Boolean) {
         keepHistory = on; prefs.keepHistory = on
         if (!on) clearHistory()
     }
