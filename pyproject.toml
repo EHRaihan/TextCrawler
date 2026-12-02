@@ -26,7 +26,6 @@ requires = [
 
 [tool.briefcase.app.linkbinder-mobile.android]
 requires = ["toga-android>=0.5"]
-base_theme = "Theme.MaterialComponents.Light.DarkActionBar"
 min_os_version = "26"
 
 [tool.briefcase.app.linkbinder-mobile.windows]
