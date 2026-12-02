@@ -199,7 +199,7 @@ private val sampleItems: List<ItemResult> by lazy {
         mutableListOf(Part("Chapter 1", "https://example.com/stories/chapter-1", mutableListOf(
             Block(Block.Kind.P, p1), Block(Block.Kind.H, "Over the ridge", 2), Block(Block.Kind.P, p2),
             Block(Block.Kind.P, p3), Block(Block.Kind.P, p1), Block(Block.Kind.P, p2),
-        ))))))
+        )))))
 }
 
 /** What the preview draws: the first content page, as it will look (no cover or contents in front of it). */
