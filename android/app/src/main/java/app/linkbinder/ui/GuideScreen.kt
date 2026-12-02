@@ -76,7 +76,8 @@ private val recipes = listOf(
 private val quickStart = listOf(
     "Collect" to "Paste links (any text that contains them works: a message, an e-mail, a list), Share a page from " +
         "your browser to LinkBinder, import a file, or scan an index page and tick what you want.",
-    "Order" to "The queue is the book's order, top first. Move links with ▲ ▼, remove with ✕.",
+    "Order" to "The queue is the book's order, top first. Drag ≡ to move a link, tap it to rename its chapter, ✕ to remove it. " +
+        "Untick links to keep them for later.",
     "Build" to "Tap Test 1st link to check a site first. Pick a look on the Format tab, then Build. Files go to " +
         "Downloads/LinkBinder and stay in History. Long builds keep running in the background.",
 )

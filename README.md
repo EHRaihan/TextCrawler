@@ -38,7 +38,7 @@ tabs:
   `utm_*`/`fbclid` tracking are dropped), share a page to LinkBinder from your browser, **import** a file
   (.txt/.csv incl. Pocket exports, browser bookmarks, saved .html pages, .zip HTML exports such as Notion), or
   **scan a page** for its chapter links, RSS/Atom feed and sitemap and tick what you want. The queue is kept
-  between launches: tick what to build now, tap a link to rename its chapter, reorder with ▲ ▼. **Test 1st link**
+  between launches: tick what to build now, tap a link to rename its chapter, drag ≡ to reorder. **Test 1st link**
   shows what a run will find before a long crawl. **Save as** PDF, EPUB or Markdown (one file, or one per link
   in a .zip with front matter for AI/RAG tools), with images off, compressed, full or grayscale (e-ink).
   **Website settings** choose how pages are read (fast, JavaScript when needed, always JavaScript; auto-scroll;
