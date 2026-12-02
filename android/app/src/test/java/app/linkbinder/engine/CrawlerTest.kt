@@ -1,7 +1,12 @@
 package app.linkbinder.engine
 
 import app.linkbinder.model.CrawlSettings
-import com.sun.net.httpserver.HttpServer
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import kotlin.concurrent.thread
 import kotlinx.coroutines.runBlocking
 import org.junit.AfterClass
 import org.junit.Assert.assertEquals
@@ -10,12 +15,12 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.BeforeClass
 import org.junit.Test
-import java.net.InetSocketAddress
+
 
 /** Same fixture site as tests/smoke_test.py: single page, chapter hub (with a 2-page chapter), next-chain. */
 class CrawlerTest {
     companion object {
-        private lateinit var server: HttpServer
+        private lateinit var server: ServerSocket
         private lateinit var base: String
 
         private const val NOISE = """
@@ -49,24 +54,41 @@ class CrawlerTest {
             "/serial/part-3.html" to page("Serial - Part 3", para("SER3"), "<div class='post-nav'><a href='part-1.html'>Back to start</a></div>"),
         )
 
+        /** Minimal HTTP/1.0 server on plain sockets (com.sun.net.httpserver isn't on Android's classpath). */
+        private fun serve(socket: Socket) {
+            socket.use { s ->
+            val reader = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.ISO_8859_1))
+            val requestLine = reader.readLine() ?: return@use
+            while (true) { val line = reader.readLine() ?: break; if (line.isEmpty()) break }
+            val path = requestLine.split(" ").getOrNull(1) ?: "/"
+            val body = SITE[path]
+            val out = s.getOutputStream()
+            if (body == null) {
+                out.write("HTTP/1.0 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+            } else {
+                val bytes = body.toByteArray(Charsets.UTF_8)
+                out.write(("HTTP/1.0 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n" +
+                    "Content-Length: ${bytes.size}\r\nConnection: close\r\n\r\n").toByteArray())
+                out.write(bytes)
+            }
+            out.flush()
+            }
+        }
+
         @BeforeClass @JvmStatic
         fun start() {
-            server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-            server.createContext("/") { ex ->
-                val key = ex.requestURI.rawPath + (ex.requestURI.rawQuery?.let { "?$it" } ?: "")
-                val body = SITE[key]
-                if (body == null) { ex.sendResponseHeaders(404, -1); ex.close(); return@createContext }
-                val bytes = body.toByteArray(Charsets.UTF_8)
-                ex.responseHeaders.add("Content-Type", "text/html; charset=utf-8")
-                ex.sendResponseHeaders(200, bytes.size.toLong())
-                ex.responseBody.use { it.write(bytes) }
+            server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+            thread(isDaemon = true) {
+                while (!server.isClosed) {
+                    val client = try { server.accept() } catch (e: Exception) { break }
+                    thread(isDaemon = true) { try { serve(client) } catch (_: Exception) {} }
+                }
             }
-            server.start()
-            base = "http://127.0.0.1:${server.address.port}"
+            base = "http://127.0.0.1:${server.localPort}"
         }
 
         @AfterClass @JvmStatic
-        fun stop() = server.stop(0)
+        fun stop() = server.close()
     }
 
     private fun text(item: app.linkbinder.model.ItemResult) =
