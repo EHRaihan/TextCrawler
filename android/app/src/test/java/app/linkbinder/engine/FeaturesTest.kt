@@ -207,6 +207,10 @@ class FeaturesTest {
     @Test fun epubExportIsValidZip() {
         val img = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 1, 2, 3)
         val bytes = EpubExporter.bytes(items, ExportMeta("My Book", "Me"), mapOf("https://site.com/i.jpg" to img))
+        java.io.File("build/sample-rich.epub").writeBytes(EpubExporter.bytes(items + ItemResult("https://site.com/c", "Box & list",
+            mutableListOf(Part("Box", "https://site.com/c", mutableListOf(Block(Block.Kind.BOX, "<b>Prep</b> 10 min &nbsp;·&nbsp; x", marker = "At a glance"),
+                Block(Block.Kind.LI, "2 eggs", marker = "☐"), Block(Block.Kind.LI, "Mix", marker = "1."), Block(Block.Kind.QUOTE, "q"),
+                Block(Block.Kind.HR), Block(Block.Kind.CAPTION, "cap"))))), ExportMeta("Rich & <Book>", "Me", captureDate = true)))
         val names = mutableListOf<String>()
         val texts = HashMap<String, String>()
         ZipInputStream(ByteArrayInputStream(bytes)).use { z ->
@@ -312,5 +316,14 @@ class FeaturesTest {
         assertTrue("NEW" in all && "SIDEBAR" !in all)
         // Without a fingerprint, automatic detection is used and nothing is "healed".
         assertFalse(Extractor.extract(after, opts = ExtractOptions(contentSelector = ".entry-content")).healed)
+    }
+
+    @Test fun footnoteMarkersRemoved() {
+        val d = Jsoup.parse("<html><body><article><p>${filler.repeat(4)} Bees pollinate.<sup class=reference><a href='#c4'>[4]</a></sup>" +
+            "<sup>[citation needed]</sup> E = mc<sup>2</sup></p><h2>History<span class=mw-editsection>[edit]</span></h2>" +
+            "<p>${filler.repeat(3)}</p></article></body></html>")
+        val all = Extractor.extract(d).blocks.joinToString(" ") { Extractor.plain(it.html) }
+        assertFalse(all, "[4]" in all || "citation needed" in all || "[edit]" in all)
+        assertTrue(all, "mc2" in all)
     }
 }

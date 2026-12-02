@@ -166,4 +166,22 @@ class LiveSitesTest {
         File(out, "weekend-split.zip").outputStream().use { MarkdownExporter.zip(items, meta, true, emptyMap(), it) }
         assertTrue(File(out, "weekend.epub").length() > 2000)
     }
+
+    @Test fun imagesAndModesOnARealArticle() {
+        val url = "https://en.wikipedia.org/wiki/Honey_bee"
+        val withImages = crawl(listOf(url), base.copy(images = ImageMode.COMPRESSED, maxPagesPerLink = 1)).single()
+        val imgs = withImages.parts[0].blocks.filter { it.kind == Block.Kind.IMG }
+        note("wiki images", "${imgs.size} images: " + imgs.take(3).joinToString { it.html })
+        assertTrue(imgs.size >= 3)
+        assertTrue(imgs.all { "wikimedia.org/" in it.html })
+        assertTrue("srcset preferred", imgs.any { !it.html.contains("/250px-") })
+        val outline = crawl(listOf(url), base.copy(extractMode = ExtractMode.OUTLINE, maxPagesPerLink = 1)).single()
+        val full = wordCount(listOf(withImages)); val short = wordCount(listOf(outline))
+        note("wiki outline", "full=$full outline=$short")
+        assertTrue(short in 1 until full / 2)
+        val kw = crawl(listOf(url), base.copy(extractMode = ExtractMode.KEYWORDS, keywords = "pollination", maxPagesPerLink = 1)).single()
+        note("wiki keywords", "${wordCount(listOf(kw))} words: " + text(kw).take(400))
+        assertTrue(text(kw).contains("pollinat", ignoreCase = true))
+        assertTrue(wordCount(listOf(kw)) < full / 3)
+    }
 }

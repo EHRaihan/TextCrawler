@@ -376,16 +376,23 @@ object Extractor {
 
     // ------------------------------------------------------------ page fixes
     private const val IMG_TAG = "lbimg"
+    private val CITE_MARK = Regex("^(\\[(\\d{1,4}|[a-z]{1,2}|note \\d+|citation needed|clarification needed|when\\?|who\\?|by whom\\?)\\])+$",
+        RegexOption.IGNORE_CASE)
     private val LAZY_ATTRS = listOf("data-src", "data-lazy-src", "data-original", "data-lazy", "data-url", "data-hi-res-src")
     private val TINY_IMG = Regex("(?:^|[/_.-])(icon|logo|avatar|sprite|pixel|spacer|blank|emoji|badge|gravatar|tracking)",
         RegexOption.IGNORE_CASE)
 
     /** The real image URL behind lazy-loading tricks (data-src, srcset…), or null. */
     private fun imageUrl(img: Element, base: String): String? {
+        // srcset: the largest candidate ("a.jpg 500w, b.jpg 1000w" / "a.jpg 1x, b.jpg 2x"), sharper than the thumbnail src.
         val sets = listOf(img.attr("data-srcset"), img.attr("srcset")).map { set ->
-            set.split(',').map { it.trim().substringBefore(' ') }.lastOrNull { it.isNotEmpty() } ?: ""
+            set.split(Regex(",\\s+")).mapNotNull { c ->
+                val parts = c.trim().split(Regex("\\s+"))
+                val u = parts.firstOrNull()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                u to (parts.getOrNull(1)?.dropLast(1)?.toDoubleOrNull() ?: 1.0)
+            }.maxByOrNull { it.second }?.first ?: ""
         }
-        for (c in LAZY_ATTRS.map { img.attr(it) } + listOf(img.attr("src")) + sets) {
+        for (c in LAZY_ATTRS.map { img.attr(it) } + sets + listOf(img.attr("src"))) {
             val v = c.trim()
             if (v.isEmpty() || v.startsWith("data:") || "placeholder" in v.lowercase()) continue
             return Urls.absolutize(base, v)
@@ -415,6 +422,9 @@ object Extractor {
             if ('\n' in code && c.parent()?.tagName() in setOf("div", "td", "section", "article", "main", "figure", "body", "li"))
                 c.replaceWith(Element("pre").appendText(code))
         }
+        // Footnote markers ("[4]", "[a]", "[citation needed]") and wiki "[edit]" links are noise in a book.
+        work.select(".mw-editsection, sup.noprint").remove()
+        for (sup in work.select("sup")) if (CITE_MARK.matches(sup.text().trim())) sup.remove()
         // Heading permalinks ("¶", "#", "🔗") would otherwise end up in every heading.
         work.select("a.headerlink, a.anchor, a.anchorjs-link, a.heading-anchor, a.header-anchor, a.anchor-link").remove()
         for (a in work.select("h1 a, h2 a, h3 a, h4 a, h5 a, h6 a")) if (a.text().trim() in setOf("¶", "§", "#", "🔗", "")) a.remove()
