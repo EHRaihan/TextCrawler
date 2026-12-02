@@ -159,6 +159,33 @@ class CrawlerTest {
         assertTrue(items[1].parts[0].blocks.any { it.kind == app.linkbinder.model.Block.Kind.LI && it.marker == "•" })
     }
 
+    private fun quick(max: Int = 300) = Crawler(CrawlSettings(delaySec = 0.0, retries = 1, timeoutSec = 10, maxPagesPerLink = max,
+        fetchMode = app.linkbinder.model.FetchMode.HTTP), {}, { _, _, _, _, _ -> }, null)
+
+    @Test
+    fun checkForNewChaptersInAChainAndAnIndex() = runBlocking {
+        // A chain built when only 2 parts were "out": update finds part 3 only.
+        val old = quick(max = 2).run(listOf("$base/serial/part-1.html")).single()
+        assertEquals(2, old.parts.size)
+        val fresh = quick().update(old)
+        assertEquals(listOf("$base/serial/part-3.html"), fresh.map { it.url })
+        // An index built before chapter 3 existed: update returns just chapter 3.
+        val full = quick().run(listOf("$base/story/index.html")).single()
+        val before = full.copy(parts = full.parts.dropLast(1).toMutableList())
+        val newParts = quick().update(before)
+        assertEquals(listOf("Chapter 3: Return"), newParts.map { it.title })
+        // Nothing new: nothing returned.
+        assertTrue(quick().update(full).isEmpty())
+    }
+
+    @Test
+    fun pauseGateRunsBeforePages() = runBlocking {
+        var calls = 0
+        Crawler(CrawlSettings(delaySec = 0.0, fetchMode = app.linkbinder.model.FetchMode.HTTP), {}, { _, _, _, _, _ -> }, null,
+            pauseGate = { calls++ }).run(listOf("$base/serial/part-1.html"))
+        assertEquals(3, calls)
+    }
+
     @Test
     fun customSelectorsCssAndXPath() = runBlocking {
         val css = Crawler(CrawlSettings(delaySec = 0.0, fetchMode = app.linkbinder.model.FetchMode.HTTP, linkSelector = "ol.chapters a"),
