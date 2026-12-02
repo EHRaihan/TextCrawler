@@ -27,6 +27,18 @@ requires = [
 [tool.briefcase.app.linkbinder-mobile.android]
 requires = ["toga-android>=0.5"]
 min_os_version = "26"
+# Real phones are ARM; x86_64 only serves PC emulators and added ~17 MB.
+android_abis = ["arm64-v8a"]
+# Store native libraries (Python, OpenSSL, SQLite) compressed in the APK: roughly half the download size.
+build_gradle_extra_content = """
+android {
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+}
+"""
 
 [tool.briefcase.app.linkbinder-mobile.windows]
 requires = ["toga-winforms>=0.5"]
