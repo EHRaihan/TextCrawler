@@ -191,4 +191,13 @@ class LiveSitesTest {
         assertTrue(i.parts.size in 10..25)
         assertTrue(i.parts.all { "/3/tutorial/" in it.url })
     }
+
+    @Test fun wikipediaBurstWithoutRateLimits() {
+        val titles = listOf("Ant", "Bee", "Wasp", "Termite", "Beetle", "Butterfly", "Moth", "Dragonfly", "Grasshopper", "Cricket_(insect)")
+        val t0 = System.currentTimeMillis()
+        val items = crawl(titles.map { "https://en.wikipedia.org/wiki/$it" }, base.copy(delaySec = 0.3, maxPagesPerLink = 1))
+        val secs = (System.currentTimeMillis() - t0) / 1000
+        note("wikipedia burst", "${items.size} articles in ${secs}s; errors: " + items.filter { it.error != null }.map { "${it.url} ${it.diagnosis}" })
+        assertTrue(items.all { it.error == null && wordCount(listOf(it)) > 1000 })
+    }
 }

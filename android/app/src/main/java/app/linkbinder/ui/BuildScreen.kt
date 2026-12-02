@@ -539,7 +539,7 @@ private fun ResultCard(vm: MainViewModel, r: app.linkbinder.RunResult, notify: (
 private fun FailuresCard(vm: MainViewModel, notify: (String) -> Unit) {
     Panel {
         Column(Modifier.padding(16.dp)) {
-            Text("${vm.failures.size} link${if (vm.failures.size == 1) "" else "s"} need attention", fontWeight = FontWeight.SemiBold, color = Bad)
+            Text(if (vm.failures.size == 1) "1 link needs attention" else "${vm.failures.size} links need attention", fontWeight = FontWeight.SemiBold, color = Bad)
             vm.failures.take(12).forEach { f ->
                 Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {

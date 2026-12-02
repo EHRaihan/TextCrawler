@@ -46,8 +46,11 @@ class Fetcher(
     /** HTML of an imported file served at https://local.linkbinder/..., or null. */
     private val local: ((String) -> String?)? = null,
 ) {
-    private var lastRequest = 0L
+    /** When each site was last asked for a page: the delay applies per site, so other sites don't wait. */
+    private val lastRequest = HashMap<String, Long>()
     val canRender: Boolean get() = renderer != null && s.renderJs
+    /** Sites that only work in the browser engine (bot checks, JavaScript shells): later pages go straight there. */
+    private val renderHosts = HashSet<String>()
 
     /** Extra per-site delay (ms) added after a site answers HTTP 429 "Too Many Requests". */
     private val slowDown = HashMap<String, Long>()
@@ -57,18 +60,28 @@ class Fetcher(
                        val charset: String?, val retryAfter: Double?)
 
     private suspend fun politeWait(url: String) {
-        if (lastRequest != 0L) {
+        val host = Urls.hostKey(url)
+        val last = lastRequest[host]
+        if (last != null) {
             val jitter = if (s.delaySec > 0) Random.nextDouble(0.0, 0.25 * s.delaySec) else 0.0
-            val extra = slowDown[Urls.hostKey(url)] ?: 0L
-            val wait = lastRequest + ((s.delaySec + jitter) * 1000).toLong() + extra - System.currentTimeMillis()
+            val extra = slowDown[host] ?: 0L
+            val wait = last + ((s.delaySec + jitter) * 1000).toLong() + extra - System.currentTimeMillis()
             if (wait > 0) delay(wait)
         }
-        lastRequest = System.currentTimeMillis()
+        lastRequest[host] = System.currentTimeMillis()
     }
 
-    private fun noteRateLimited(url: String) {
+    /** After a page loads fine, a site that slowed us down gets a little faster again (but never below its delay). */
+    private fun noteOk(url: String) {
         val host = Urls.hostKey(url)
-        val next = ((slowDown[host] ?: 0L) * 2).coerceIn(5_000L, 60_000L)
+        val cur = slowDown[host] ?: return
+        val next = cur * 3 / 4
+        if (next < 1_000L) slowDown.remove(host) else slowDown[host] = next
+    }
+
+    private fun noteRateLimited(url: String, retryAfterSec: Double? = null) {
+        val host = Urls.hostKey(url)
+        val next = maxOf(((slowDown[host] ?: 0L) * 2).coerceIn(5_000L, 60_000L), ((retryAfterSec ?: 0.0) * 1000).toLong().coerceAtMost(120_000L))
         if (next != slowDown[host]) {
             slowDown[host] = next
             log("  ! $host is limiting requests (HTTP 429) — slowing down to ${(next / 1000) + s.delaySec.toLong()}s between pages.")
@@ -106,15 +119,16 @@ class Fetcher(
             val html = local?.invoke(url) ?: throw FetchException("Imported file not found: $url", Diagnosis.NOT_FOUND)
             return Page(url, url, Jsoup.parse(html, url), false)
         }
-        if ((forceRender || s.fetchMode == FetchMode.JS) && canRender) return render(url)
+        val host = Urls.hostKey(url)
+        if ((forceRender || s.fetchMode == FetchMode.JS || host in renderHosts) && canRender) return checked(render(url), url)
         val page = try {
             static(url)
         } catch (e: FetchException) {
             // Auto mode: blocked or "enable JavaScript" answers often work in a real browser engine.
             if (s.fetchMode == FetchMode.AUTO && canRender && e.diagnosis in setOf(Diagnosis.BOT_CHECK, Diagnosis.BLOCKED, Diagnosis.LOGIN, Diagnosis.NEEDS_JS)) {
                 log("  · ${e.diagnosis.label}; trying the browser engine…")
-                val p = render(url)
-                if (isBotCheck(p.doc.outerHtml())) throw FetchException("Bot check / CAPTCHA at $url", Diagnosis.BOT_CHECK)
+                val p = checked(render(url), url)
+                if (renderHosts.add(host)) log("  · $host works in the browser engine; using it for the rest of its pages.")
                 return p
             }
             throw e
@@ -122,7 +136,9 @@ class Fetcher(
         if (canRender && looksJsDependent(page.doc)) {
             log("  · Page needs JavaScript; rendering it on this device…")
             try {
-                return render(page.finalUrl).let { Page(url, it.finalUrl, it.doc, true) }
+                return render(page.finalUrl).let { Page(url, it.finalUrl, it.doc, true) }.also {
+                    if (!looksJsDependent(it.doc) && renderHosts.add(host)) log("  · Using the browser engine for the rest of $host.")
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -130,6 +146,13 @@ class Fetcher(
             }
         }
         return page
+    }
+
+    /** A rendered page that still shows a bot check means the user has to pass it in the in-app browser. */
+    private fun checked(p: Page, url: String): Page {
+        if (isBotCheck(p.doc.outerHtml()) && (p.doc.body()?.text()?.length ?: 0) < 2000)
+            throw FetchException("Bot check / CAPTCHA at $url (use Verify in browser)", Diagnosis.BOT_CHECK)
+        return p
     }
 
     private suspend fun static(url: String): Page {
@@ -140,10 +163,22 @@ class Fetcher(
             politeWait(url)
             try {
                 val r = withContext(Dispatchers.IO) { httpGet(url) }
-                if (r.code == 429) noteRateLimited(url)
+                // Bot checks and "enable JavaScript" walls never pass by retrying: say so at once.
+                if (r.code in setOf(403, 429, 503) || r.code >= 520) {
+                    val head = String(r.body, 0, minOf(r.body.size, 200_000), Charsets.UTF_8)
+                    if (isBotCheck(head)) throw FetchException("Bot check / CAPTCHA (HTTP ${r.code}) at $url", Diagnosis.BOT_CHECK)
+                    if (r.code != 429 && JS_SHELL.containsMatchIn(head)) throw FetchException("Needs JavaScript (HTTP ${r.code}) at $url", Diagnosis.NEEDS_JS)
+                }
+                if (r.code == 429) {
+                    noteRateLimited(url, r.retryAfter)
+                    // The site says how long to wait: wait that long once (up to 3 min) rather than hammering it.
+                    if ((r.retryAfter ?: 0.0) > MAX_RETRY_AFTER)
+                        throw FetchException("${Urls.hostKey(url)} asks to wait ${(r.retryAfter!! / 60).toInt()} min (HTTP 429). Try again later.",
+                            Diagnosis.RATE_LIMITED)
+                }
                 if (r.code in RETRY_STATUS && attempt < attempts) {
-                    val wait = r.retryAfter ?: min(2.0.pow(attempt), 30.0)
-                    log("  · HTTP ${r.code}; retry $attempt/${attempts - 1} in ${wait.toInt()}s")
+                    val wait = r.retryAfter ?: if (r.code == 429) 10.0 * attempt else min(2.0.pow(attempt), 30.0)
+                    log("  · HTTP ${r.code}; waiting ${wait.toInt()}s before retry $attempt/${attempts - 1}")
                     delay((wait * 1000).toLong())
                     continue
                 }
@@ -158,6 +193,7 @@ class Fetcher(
                 val doc = Jsoup.parse(ByteArrayInputStream(r.body), r.charset, r.finalUrl)
                 if (isBotCheck(r.body.take(200_000).toByteArray().toString(Charsets.UTF_8)) && (doc.body()?.text()?.length ?: 0) < 2000)
                     throw FetchException("Bot check / CAPTCHA at $url", Diagnosis.BOT_CHECK)
+                noteOk(url)
                 return Page(url, r.finalUrl, doc, false)
             } catch (e: IOException) {
                 last = e
@@ -178,7 +214,7 @@ class Fetcher(
                 instanceFollowRedirects = false
                 connectTimeout = s.timeoutSec * 1000
                 readTimeout = s.timeoutSec * 1000
-                setRequestProperty("User-Agent", s.userAgent)
+                setRequestProperty("User-Agent", userAgentFor(url))
                 setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
                 setRequestProperty("Accept-Language", "en-US,en;q=0.9")
                 setRequestProperty("DNT", "1")
@@ -195,7 +231,7 @@ class Fetcher(
                 val body = stream?.use { readCapped(it) } ?: ByteArray(0)
                 val ct = conn.contentType ?: ""
                 val charset = Regex("charset=([\\w\\-]+)", RegexOption.IGNORE_CASE).find(ct)?.groupValues?.get(1)
-                val retryAfter = conn.getHeaderField("Retry-After")?.trim()?.toDoubleOrNull()?.coerceAtMost(120.0)
+                val retryAfter = conn.getHeaderField("Retry-After")?.trim()?.toDoubleOrNull()
                 return Resp(code, body, url, ct, charset, retryAfter)
             } finally {
                 conn.disconnect()
@@ -242,15 +278,26 @@ class Fetcher(
         throw FetchException("Could not render $url: ${last?.message}", Diagnosis.NEEDS_JS)
     }
 
+    /** Wikimedia asks automated clients to say who they are (and rate-limits ones that pose as browsers). */
+    fun userAgentFor(url: String): String = if (isWikimedia(url)) HONEST_UA else s.userAgent
+
     companion object {
+        const val HONEST_UA = "LinkBinder/3.0 (Android offline reading app; https://github.com/EHRaihan/TextCrawler)"
+        private const val MAX_RETRY_AFTER = 180.0
+        private val WIKIMEDIA = Regex("(^|\\.)(wikipedia|wikimedia|wiktionary|wikibooks|wikiquote|wikisource|wikiversity|" +
+            "wikivoyage|wikinews|wikidata|mediawiki|wikifunctions)\\.org$")
+
+        fun isWikimedia(url: String) = WIKIMEDIA.containsMatchIn(Urls.hostKey(url))
+
         private val RETRY_STATUS = setOf(408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 524)
         private const val MAX_BYTES = 25 * 1024 * 1024
         private val SHELL_IDS = "#root, #app, #__next, #__nuxt, #svelte, #main-app"
 
         private val BOT_MARKERS = Regex("cf-chl|challenge-platform|just a moment\\.\\.\\.|attention required!? \\| cloudflare|" +
             "verify you are (a )?human|are you a robot|g-recaptcha|h-captcha|hcaptcha\\.com|px-captcha|" +
-            "ddos-guard|checking your browser", RegexOption.IGNORE_CASE)
-        private val JS_SHELL = Regex("(enable|turn on) javascript|javascript is (disabled|required)|requires javascript|" +
+            "ddos-guard|checking your browser|you may be a robot|bot servers are currently overloaded|__cfwaitingroom|" +
+            "cf-waiting-room|unusual traffic from your (computer|network)", RegexOption.IGNORE_CASE)
+        val JS_SHELL = Regex("(enable|turn on) javascript|javascript is (disabled|required)|requires javascript|" +
             "you need to enable javascript", RegexOption.IGNORE_CASE)
         private val LOGIN_MARKERS = Regex("type=[\"']?password|log ?in to continue|sign ?in to continue|subscribe to (continue|read)",
             RegexOption.IGNORE_CASE)
@@ -259,8 +306,9 @@ class Fetcher(
 
         /** Why a site answered with an error. */
         fun diagnose(code: Int, body: String): Diagnosis = when {
-            code == 429 -> Diagnosis.RATE_LIMITED
+            // AO3 & co. answer suspected robots with 429 + a bot page: that's a check to pass, not a rate limit.
             isBotCheck(body) -> Diagnosis.BOT_CHECK
+            code == 429 -> Diagnosis.RATE_LIMITED
             code == 401 || code == 402 -> Diagnosis.LOGIN
             code == 403 && LOGIN_MARKERS.containsMatchIn(body.take(200_000)) -> Diagnosis.LOGIN
             code == 403 || code == 503 -> if (JS_SHELL.containsMatchIn(body)) Diagnosis.NEEDS_JS else Diagnosis.BLOCKED

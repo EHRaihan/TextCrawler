@@ -23,6 +23,7 @@ import app.linkbinder.export.fileBase
 import app.linkbinder.export.tokenEstimate
 import app.linkbinder.export.wordCount
 import app.linkbinder.model.Block
+import app.linkbinder.model.DEFAULT_USER_AGENT
 import app.linkbinder.model.CrawlSettings
 import app.linkbinder.model.Diagnosis
 import app.linkbinder.model.FetchMode
@@ -277,7 +278,19 @@ class MainViewModel private constructor(private val app: Application) {
         if (now - lastNotify > 900 && !pausedFlow.value) { lastNotify = now; CrawlService.update(app, msg, (p * 100).toInt(), false) }
     }
 
-    private fun crawler(settings: CrawlSettings): Crawler {
+    /**
+     * Plain requests use the phone's own browser identity when the browser engine is on, so a site that let the
+     * WebView in (Cloudflare & co. tie their cookie to it) also accepts the fast requests that follow.
+     */
+    private val webUserAgent: String? by lazy {
+        try { android.webkit.WebSettings.getDefaultUserAgent(app) } catch (e: Exception) { null }
+    }
+
+    private fun withUa(s: CrawlSettings) =
+        if (s.renderJs && s.userAgent == DEFAULT_USER_AGENT) webUserAgent?.let { s.copy(userAgent = it) } ?: s else s
+
+    private fun crawler(settingsIn: CrawlSettings): Crawler {
+        val settings = withUa(settingsIn)
         renderer.autoScroll = settings.autoScroll
         renderer.clickSelector = settings.clickSelector
         return Crawler(settings, ::log, { item, total, part, partTotal, msg ->
@@ -326,7 +339,7 @@ class MainViewModel private constructor(private val app: Application) {
         scanning = true; found = null
         scope.launch {
             try {
-                val f = Fetcher(crawl, ::log, if (crawl.renderJs) renderer else null, cookies, local)
+                val f = Fetcher(withUa(crawl), ::log, if (crawl.renderJs) renderer else null, cookies, local)
                 found = withContext(Dispatchers.IO) { Discover(f, ::log).scan(u, crawl.onlyMatching, crawl.skipMatching) }
             } catch (e: CancellationException) { throw e } catch (e: Exception) {
                 log("Scan failed: ${e.message}"); found = emptyList()
@@ -360,6 +373,8 @@ class MainViewModel private constructor(private val app: Application) {
                 lastItems = items; lastSettings = settings
                 cacheFile = withContext(Dispatchers.IO) { ResultCache.save(app, started, items) }
                 collectFailures(items)
+                if (items.isNotEmpty() && items.all { it.error != null })
+                    throw NothingToBuild("Nothing could be read, so no file was made. See what needs attention below.")
                 res = produce(items, opts, settings, fmt, separate)
                 result = res
                 progress = 1f

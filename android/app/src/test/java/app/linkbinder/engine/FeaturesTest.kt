@@ -326,4 +326,24 @@ class FeaturesTest {
         assertFalse(all, "[4]" in all || "citation needed" in all || "[edit]" in all)
         assertTrue(all, "mc2" in all)
     }
+
+    // ------------------------------------------------------------ rate limits & site shortcuts
+    @Test fun honestUserAgentForWikimediaOnly() {
+        val f = Fetcher(app.linkbinder.model.CrawlSettings(), {}, null)
+        assertEquals(Fetcher.HONEST_UA, f.userAgentFor("https://en.wikipedia.org/wiki/Ant"))
+        assertEquals(Fetcher.HONEST_UA, f.userAgentFor("https://upload.wikimedia.org/x.jpg"))
+        assertEquals(Fetcher.HONEST_UA, f.userAgentFor("https://fr.wiktionary.org/wiki/x"))
+        assertEquals(app.linkbinder.model.DEFAULT_USER_AGENT, f.userAgentFor("https://notwikipedia.org.example.com/"))
+        assertEquals(app.linkbinder.model.DEFAULT_USER_AGENT, f.userAgentFor("https://archiveofourown.org/works/1"))
+    }
+
+    @Test fun ao3BotQueueIsABotCheck() {
+        assertEquals(Diagnosis.BOT_CHECK, Fetcher.diagnose(429, "The bot servers are currently overloaded, please try again later. " +
+            "You are seeing this page because our systems think you may be a robot."))
+        assertEquals(Diagnosis.RATE_LIMITED, Fetcher.diagnose(429, "Retry later"))
+    }
+
+    @Test fun cloudflare503IsABotCheckNotARetry() {
+        assertEquals(Diagnosis.BOT_CHECK, Fetcher.diagnose(503, "<title>Just a moment...</title><script src='/cdn-cgi/challenge-platform/h/b'></script>"))
+    }
 }
