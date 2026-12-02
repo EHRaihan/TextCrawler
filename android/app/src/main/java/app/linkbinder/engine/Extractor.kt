@@ -16,9 +16,12 @@ data class ExtractOptions(
     val images: Boolean = false,
     val mode: ExtractMode = ExtractMode.FULL,
     val keywords: List<String> = emptyList(),
+    /** Structural fingerprint of what [contentSelector] matched before (see [Extractor.fingerprint]). */
+    val fingerprint: String = "",
 )
 
-data class Extracted(val title: String, val blocks: List<Block>) {
+/** [fingerprint]: of the element the content selector matched; [healed]: the selector missed and this was found instead. */
+data class Extracted(val title: String, val blocks: List<Block>, val fingerprint: String = "", val healed: Boolean = false) {
     val textLen: Int get() = blocks.sumOf { if (it.kind == Block.Kind.IMG) 0 else Extractor.plain(it.html).length }
 }
 
@@ -490,9 +493,18 @@ object Extractor {
         val work = doc.clone()
         prepare(work, o, log)
         var candidate: Element? = null
+        var print = ""
+        var healed = false
         if (o.contentSelector.isNotBlank()) {
             try {
-                val matches = Selectors.outermost(work, o.contentSelector)
+                var matches = Selectors.outermost(work, o.contentSelector)
+                if (matches.isNotEmpty()) print = fingerprint(matches.first())
+                else if (o.fingerprint.isNotBlank()) {
+                    // Self-healing: the site changed its markup; find the element most like the one matched before.
+                    relocate(work, o.fingerprint)?.let { matches = listOf(it); healed = true; print = fingerprint(it) }
+                    if (healed) log("  · Selector updated automatically: your content selector no longer matches, " +
+                        "so the most similar part of the page was used.")
+                }
                 if (matches.isNotEmpty()) {
                     val shell = Document.createShell(doc.location())
                     val box = shell.body().appendElement("div")
@@ -513,6 +525,44 @@ object Extractor {
         val title = title(doc, candidate)
         val builder = Builder(doc.location())
         builder.walk(candidate, Block.Kind.P)
-        return Extracted(title, applyMode(postProcess(builder.blocks, title), o))
+        return Extracted(title, applyMode(postProcess(builder.blocks, title), o), print, healed)
+    }
+
+    // ------------------------------------------------------------ self-healing selectors
+    private fun tier(len: Int) = when { len < 500 -> 0; len < 2000 -> 1; len < 8000 -> 2; else -> 3 }
+
+    /** "tag|id|class tokens|parent tag|role|text-length tier": enough to recognise the same block after a redesign. */
+    fun fingerprint(e: Element): String = listOf(
+        e.tagName(), e.id(), e.classNames().sorted().joinToString(" "), e.parent()?.tagName() ?: "",
+        e.attr("role").ifEmpty { e.attr("aria-label") }, tier(textLen(e)).toString(),
+    ).joinToString("|") { it.replace("|", "") }
+
+    /** The element that best matches a stored [fingerprint], or null when nothing is close enough. */
+    fun relocate(doc: Document, fingerprint: String): Element? {
+        val f = fingerprint.split("|")
+        if (f.size < 6) return null
+        val (tag, id, classes, parent, role) = f
+        val wantTier = f[5].toIntOrNull() ?: 1
+        val classSet = classes.split(' ').filter { it.isNotEmpty() }.toSet()
+        // Class names often keep their stem across redesigns ("entry-content" -> "entry-content-wrap").
+        val stems = classSet.map { it.lowercase().replace(Regex("[-_]?(wrap|wrapper|inner|container|v\\d+|\\d+)$"), "") }.toSet()
+        var best: Element? = null
+        var bestScore = 0.0
+        for (e in doc.body()?.allElements ?: return null) {
+            val len = textLen(e)
+            if (len < 200) continue
+            var score = 0.0
+            if (id.isNotEmpty() && e.id() == id) score += 4
+            val cls = e.classNames()
+            score += 2.0 * cls.count { it in classSet }
+            score += 1.0 * cls.count { c -> stems.any { it.length >= 4 && c.lowercase().startsWith(it) } && c !in classSet }
+            if (e.tagName() == tag) score += 1
+            if (parent.isNotEmpty() && e.parent()?.tagName() == parent) score += 0.5
+            if (role.isNotEmpty() && (e.attr("role") == role || e.attr("aria-label") == role)) score += 2
+            score -= 0.75 * kotlin.math.abs(tier(len) - wantTier)
+            score *= (1 - linkDensity(e))
+            if (score > bestScore) { best = e; bestScore = score }
+        }
+        return best.takeIf { bestScore >= 2.5 }
     }
 }

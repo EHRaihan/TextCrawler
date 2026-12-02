@@ -288,6 +288,17 @@ class MainViewModel private constructor(private val app: Application) {
             }
             setProgress(((item + frac) / maxOf(1, total)).coerceIn(0f, 1f) * 0.85f, msg)
         }, if (settings.renderJs) renderer else null, ::askAboutLinks, siteRules, cookies, local, pauseGate)
+            .also { it.fingerprints.putAll(prefs.fingerprints); activeCrawlers += it }
+    }
+
+    private val activeCrawlers = mutableListOf<Crawler>()
+
+    /** Keeps what content selectors matched (for self-healing), then forgets the run's crawlers. */
+    private fun saveFingerprints() {
+        val all = HashMap(prefs.fingerprints)
+        activeCrawlers.forEach { all.putAll(it.fingerprints) }
+        activeCrawlers.clear()
+        prefs.fingerprints = all.entries.toList().takeLast(200).associate { it.key to it.value }
     }
 
     // ================================================================ test first link & hub scan
@@ -373,6 +384,7 @@ class MainViewModel private constructor(private val app: Application) {
                 withContext(NonCancellable + Dispatchers.Main) {
                     renderer.reset()
                     pausedFlow.value = false; paused = false
+                    saveFingerprints()
                     running = false
                     CrawlService.stop(app)
                     val its = items

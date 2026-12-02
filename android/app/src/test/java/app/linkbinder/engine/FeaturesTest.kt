@@ -296,4 +296,21 @@ class FeaturesTest {
         val disc = Discover(Fetcher(app.linkbinder.model.CrawlSettings(), {}, null))
         assertEquals("A light in the attic", disc.titleFromUrl("https://s.com/catalogue/a-light-in-the-attic_1000/index.html"))
     }
+
+    @Test fun selfHealingSelector() {
+        val text = filler.repeat(8)
+        val before = Jsoup.parse("<html><body><div class='sidebar'>Popular posts and links</div>" +
+            "<div class='entry-content' role='main'><p>$text OLD</p></div></body></html>", "https://s.com/a")
+        val first = Extractor.extract(before, opts = ExtractOptions(contentSelector = ".entry-content"))
+        assertTrue(first.fingerprint.startsWith("div||entry-content|body|main|"))
+        // Redesign: the class got a suffix and the selector no longer matches.
+        val after = Jsoup.parse("<html><body><nav>Home About Contact</nav><div class='sidebar'>${filler.repeat(3)} SIDEBAR</div>" +
+            "<div class='entry-content-wrap' role='main'><p>$text NEW</p></div></body></html>", "https://s.com/b")
+        val healed = Extractor.extract(after, opts = ExtractOptions(contentSelector = ".entry-content", fingerprint = first.fingerprint))
+        assertTrue(healed.healed)
+        val all = healed.blocks.joinToString(" ") { it.html }
+        assertTrue("NEW" in all && "SIDEBAR" !in all)
+        // Without a fingerprint, automatic detection is used and nothing is "healed".
+        assertFalse(Extractor.extract(after, opts = ExtractOptions(contentSelector = ".entry-content")).healed)
+    }
 }

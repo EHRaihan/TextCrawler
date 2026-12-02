@@ -41,16 +41,31 @@ class Crawler(
     private var s = base
     private val fetcher = Fetcher(base, log, renderer, cookies, local)
 
+    private var currentHost = ""
+
     private fun opts() = ExtractOptions(
+        fingerprint = fingerprints[currentHost] ?: "",
         contentSelector = s.contentSelector, excludeSelector = s.excludeSelector,
         images = s.images != ImageMode.TEXT, mode = s.extractMode,
         keywords = s.keywords.split(',').map { it.trim() }.filter { it.isNotEmpty() },
     )
 
-    private fun extract(doc: Document, excludeUrls: Set<String> = emptySet()) =
-        Extractor.extract(doc, excludeUrls = excludeUrls, log = log, opts = opts())
+    private fun extract(doc: Document, excludeUrls: Set<String> = emptySet()): Extracted {
+        currentHost = Urls.hostKey(doc.location())
+        val ex = Extractor.extract(doc, excludeUrls = excludeUrls, log = log, opts = opts())
+        if (ex.fingerprint.isNotEmpty()) fingerprints[currentHost] = ex.fingerprint
+        if (ex.healed && healedHosts.add(currentHost))
+            warn("$currentHost changed its page layout, so your saved content selector no longer matched. LinkBinder " +
+                "found the most similar part of each page instead; check the result, and update the selector if needed.")
+        return ex
+    }
 
     private fun keep(u: String) = Urls.passesFilters(u, s.onlyMatching, s.skipMatching)
+
+    /** Structural fingerprints of what saved content selectors matched, by host (persisted by the app). */
+    val fingerprints = HashMap<String, String>()
+    /** Hosts whose saved selector had to be relocated this run. */
+    val healedHosts = mutableSetOf<String>()
 
     /** Uses the site's saved rules (if any) for the link about to be processed. */
     private fun useRulesFor(url: String) {

@@ -224,6 +224,14 @@ class Prefs(context: Context) {
             sp.edit().putString("site_rules", o.toString()).apply()
         }
 
+    /** What each site's content selector matched last time, so it can be found again after a redesign. */
+    var fingerprints: Map<String, String>
+        get() = try {
+            val o = JSONObject(sp.getString("fingerprints", "{}") ?: "{}")
+            o.keys().asSequence().associateWith { o.getString(it) }
+        } catch (e: Exception) { emptyMap() }
+        set(value) { sp.edit().putString("fingerprints", JSONObject(value as Map<*, *>).toString()).apply() }
+
     var format: OutputFormat
         get() = runCatching { OutputFormat.valueOf(sp.getString("format", "PDF")!!) }.getOrDefault(OutputFormat.PDF)
         set(value) { sp.edit().putString("format", value.name).apply() }
