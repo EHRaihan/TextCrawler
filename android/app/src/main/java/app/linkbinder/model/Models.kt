@@ -21,6 +21,7 @@ data class Part(
 enum class Diagnosis(val label: String, val fix: String) {
     NEEDS_JS("Needs JavaScript rendering", "Retry with JS"),
     BOT_CHECK("Bot check / CAPTCHA", "Verify in browser"),
+    BLOCKED("Blocked by the site", "Open in browser"),
     LOGIN("Login required", "Sign in in browser"),
     RATE_LIMITED("Rate-limited (HTTP 429)", "Retry slower"),
     NOT_FOUND("Page not found", ""),

@@ -61,7 +61,9 @@ object Detect {
     }
 
     private fun textOf(a: Element): String =
-        a.text().trim().replace(Regex("\\s+"), " ").ifEmpty { a.attr("title").ifEmpty { a.attr("aria-label") }.trim() }
+        a.text().trim().replace(Regex("\\s+"), " ").ifEmpty {
+            a.attr("title").ifEmpty { a.attr("aria-label") }.ifEmpty { a.selectFirst("img[alt]")?.attr("alt") ?: "" }.trim()
+        }
 
     private fun sig(e: Element) = (e.className() + " " + e.id()).lowercase()
 
@@ -179,6 +181,18 @@ object Detect {
             if (down > up) links = links.asReversed().toMutableList()
         }
         return Hub(links, selfListed, partWords = partWords)
+    }
+
+    /**
+     * Share of the main content's text that is link text. A table-of-contents page is mostly links (> 0.5);
+     * an article that merely contains numbered links (Wikipedia) is well below that.
+     */
+    fun linkShare(doc: Document): Double {
+        val root = doc.selectFirst("main, [role=main], article, .body, #content, .content") ?: doc.body() ?: return 0.0
+        val total = root.text().length
+        if (total == 0) return 0.0
+        val linked = root.select("a[href]").sumOf { it.text().length }
+        return linked.toDouble() / total
     }
 
     // ------------------------------------------------------------ pagination

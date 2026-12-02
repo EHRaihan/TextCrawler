@@ -224,4 +224,76 @@ class FeaturesTest {
         javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(ByteArrayInputStream(c1.toByteArray()))
         javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(ByteArrayInputStream(texts["OEBPS/content.opf"]!!.toByteArray()))
     }
+
+    // ------------------------------------------------------------ fixes found by the live suite
+    @Test fun titlesSkipPermalinksAndSectionHeadings() {
+        val wiki = Jsoup.parse("""<html><head><title>Ant - Wikipedia</title></head><body><h1 id="firstHeading">Ant</h1>
+            <div id="mw-content-text"><p>${filler.repeat(5)}</p><h2>Etymology</h2><p>${filler.repeat(5)}</p></div></body></html>""",
+            "https://en.wikipedia.org/wiki/Ant")
+        assertEquals("Ant", Extractor.extract(wiki).title)
+        val sphinx = Jsoup.parse("""<html><head><title>3. An Introduction — Python docs</title></head><body><div class="body">
+            <h1>3. An Introduction<a class="headerlink" href="#x">¶</a></h1><p>${filler.repeat(4)}</p>
+            <h2>3.1. Numbers<a class="headerlink" href="#y">¶</a></h2><p>${filler.repeat(4)}</p></div></body></html>""")
+        val ex = Extractor.extract(sphinx)
+        assertEquals("3. An Introduction", ex.title)
+        assertTrue(ex.blocks.any { it.kind == Block.Kind.H && Extractor.plain(it.html) == "3.1. Numbers" })
+    }
+
+    @Test fun plainDecodesEntities() {
+        assertEquals("can't · 5 > 3 é", Extractor.plain("can&#039;t&nbsp;·&nbsp;5 &gt; 3 &#xE9;"))
+    }
+
+    @Test fun recipeYieldAndMessyIngredients() {
+        val d = Jsoup.parse("""<script type="application/ld+json">{"@type":"Recipe","name":"Stir fry","recipeYield":"Makes 12",
+            "description":"Can&#039;t beat it","recipeIngredient":["180 g chicken (, thinly sliced)","1 tsp soda ((optional))"],
+            "recipeInstructions":"Cook."}</script>""")
+        val r = Structured.recipe(d)!!
+        val text = r.blocks.joinToString("|") { Extractor.plain(it.html) }
+        assertTrue(text, "Makes 12" in text && "Makes Makes" !in text)
+        assertTrue(text, "Can't beat it" in text)
+        assertTrue(text, "180 g chicken (thinly sliced)" in text && "1 tsp soda (optional)" in text)
+    }
+
+    @Test fun wwwLinksInProseKeepOrder() = assertEquals(
+        listOf("https://a.com/1", "https://www.gutenberg.org/ebooks/1342", "https://b.com/2"),
+        Urls.extractLinks("first https://a.com/1 then www.gutenberg.org/ebooks/1342, last https://b.com/2"),
+    )
+
+    @Test fun tocPageIsAnIndex() {
+        val links = (1..12).joinToString("") { "<li><a href='/t/s$it.html'>$it. Section title number $it here</a><ul>" +
+            "<li><a href='/t/s$it.html#a'>$it.1. Sub</a></li><li><a href='/t/s$it.html#b'>$it.2. Another sub</a></li></ul></li>" }
+        val d = Jsoup.parse("<html><body><div class='body'><h1>Tutorial</h1><p>Short intro.</p><ul>$links</ul></div></body></html>",
+            "https://docs.example/t/index.html")
+        assertTrue(Detect.linkShare(d) > 0.5)
+        assertNotNull(Detect.detectHub(d))
+    }
+
+    @Test fun discoverTitles() {
+        val disc = Discover(Fetcher(app.linkbinder.model.CrawlSettings(), {}, null))
+        assertEquals("Basic syntax", disc.titleFromUrl("https://k.org/docs/basic-syntax.html"))
+        assertEquals("My post", disc.titleFromUrl("https://b.com/2024/05/my-post/"))
+    }
+
+    @Test fun shredditPage() {
+        val html = """<html><body><shreddit-post post-title="Big question" author="op" subreddit-prefixed-name="r/AskX"
+            created-timestamp="2024-05-01T10:00:00.000Z" score="99"><div slot="text-body"><p>Body text.</p></div></shreddit-post>
+            <shreddit-comment author="ann" depth="0" score="5"><time datetime="2024-05-01T11:00:00Z"></time>
+              <div slot="comment"><p>Answer one.</p></div>
+              <shreddit-comment author="ben" depth="1"><div slot="comment"><p>Reply.</p></div></shreddit-comment>
+            </shreddit-comment></body></html>"""
+        val item = Threads.fromShreddit(html, "https://www.reddit.com/r/AskX/comments/abc/")!!
+        assertEquals("Big question", item.title)
+        val c = item.parts[0].blocks.filter { it.kind == Block.Kind.COMMENT }
+        assertEquals(listOf("Answer one.", "Reply."), c.map { Extractor.plain(it.html) })
+        assertEquals(listOf(0, 1), c.map { it.level })
+        assertTrue(c[0].marker.startsWith("u/ann · 2024-05-01"))
+    }
+
+    @Test fun imageOnlyLinksUseAltText() {
+        val d = Jsoup.parse("""<html><body><main><p>${filler.repeat(3)}</p><a href="/b/x_1/index.html"><img alt="A Light in the Attic"></a>
+            <a href="/b/y_2/index.html">Tipping</a></main></body></html>""", "https://s.com/")
+        assertEquals("A Light in the Attic", Detect.contentLinks(d).first().second)
+        val disc = Discover(Fetcher(app.linkbinder.model.CrawlSettings(), {}, null))
+        assertEquals("A light in the attic", disc.titleFromUrl("https://s.com/catalogue/a-light-in-the-attic_1000/index.html"))
+    }
 }

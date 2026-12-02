@@ -84,8 +84,16 @@ object Extractor {
         return sb.toString()
     }
 
+    private val NUM_ENTITY = Regex("&#(x[0-9a-fA-F]+|\\d+);")
+
     fun plain(markup: String): String = TAG.replace(markup, "")
-        .replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&")
+        .replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&nbsp;", " ")
+        .replace(NUM_ENTITY) { m ->
+            val v = m.groupValues[1]
+            val code = if (v.startsWith("x")) v.substring(1).toIntOrNull(16) else v.toIntOrNull()
+            code?.takeIf { it in 1..0x10FFFF }?.let { String(Character.toChars(it)) } ?: m.value
+        }
+        .replace("&amp;", "&")
 
     fun textLen(e: Element?): Int = e?.text()?.length ?: 0
     private fun sig(e: Element) = e.className() + " " + e.id()
@@ -108,27 +116,37 @@ object Extractor {
     // ---------------------------------------------------------------- title
     private val TITLE_SEPS = listOf(" | ", " - ", " – ", " — ", " :: ", " » ", " · ")
 
+    /** Heading permalink symbols that Sphinx, MkDocs, GitHub etc. append to titles. */
+    private val PERMALINK = Regex("[\\s]*[¶§#🔗]+$")
+
     fun cleanTitle(raw: String): String {
-        val t = raw.replace(WS, " ").trim()
+        val t = raw.replace(WS, " ").trim().replace(PERMALINK, "")
         for (sep in TITLE_SEPS) {
             if (sep in t) {
                 val pieces = t.split(sep)
                 val head = pieces.dropLast(1).joinToString(sep).trim()
-                if (pieces.last().length <= 40 && head.length >= 4) return head
+                if (pieces.last().length <= 40 && head.length >= 2) return head
             }
         }
         return t
     }
 
     fun title(doc: Document, candidate: Element? = null): String {
-        candidate?.selectFirst("h1, h2")?.let { h ->
-            val t = h.text().trim()
+        // An h1 in the article wins; an h2 only when the page has nothing better (on Wikipedia the first h2 is
+        // "Etymology", while the real title sits outside the content).
+        candidate?.selectFirst("h1")?.let { h ->
+            val t = cleanTitle(h.text())
             if (t.length in 3..200) return t
         }
+        // Then the page's own title (minus " | Site name"), then an h2 in the content, then any h1.
         doc.selectFirst("meta[property=og:title], meta[name=twitter:title]")?.attr("content")?.trim()
-            ?.takeIf { it.isNotEmpty() }?.let { return cleanTitle(it) }
-        doc.title().trim().takeIf { it.isNotEmpty() }?.let { return cleanTitle(it) }
-        doc.selectFirst("h1")?.text()?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+            ?.takeIf { it.length >= 3 }?.let { return cleanTitle(it) }
+        doc.title().trim().takeIf { it.length >= 3 }?.let { return cleanTitle(it) }
+        candidate?.selectFirst("h2")?.let { h ->
+            val t = cleanTitle(h.text())
+            if (t.length in 3..200) return t
+        }
+        doc.selectFirst("h1")?.text()?.trim()?.takeIf { it.isNotEmpty() }?.let { return cleanTitle(it) }
         return doc.location().trimEnd('/').substringAfterLast('/').ifEmpty { doc.location() }
     }
 
@@ -235,7 +253,7 @@ object Extractor {
                 else {
                     val mark = INLINE[name]
                     val inner = node.childNodes().joinToString("") { inline(it, soft || mark != null) }
-                    val href = if (name == "a") Urls.absolutize(base, node.attr("href")) else null
+                    val href = if (name == "a") Urls.absolutize(base, node.attr("href"))?.let(Urls::stripTracking) else null
                     when {
                         mark != null && inner.isNotBlank() -> "<$mark>$inner</$mark>"
                         // Web links are kept so the PDF can make them clickable (they're plain text otherwise).
@@ -381,6 +399,22 @@ object Extractor {
             val n = Selectors.select(work, o.excludeSelector).onEach { it.remove() }.size
             if (n > 0) log("  · Removed $n element(s) matching your exclude selector.")
         } catch (e: SelectorException) { log("  ! Exclude selector: ${e.message}") }
+        // Code that isn't in <pre> (docs generators, syntax highlighters) is still code: keep its lines.
+        for (e in work.select("div.code-block, div[data-lang], div.codehilite, div.highlight, div.sourceCode, div.wp-block-code, " +
+            "div.code-snippet, div.codeblock, div[class*=language-]").toList()) {
+            if (!attached(e, work) || e.selectFirst("pre") != null) continue
+            val code = e.wholeText().trim('\n', '\r')
+            if (code.isNotBlank() && '\n' in code) e.replaceWith(Element("pre").appendText(code))
+        }
+        for (c in work.select("code").toList()) {
+            if (!attached(c, work) || c.closest("pre") != null) continue
+            val code = c.wholeText().trim('\n', '\r')
+            if ('\n' in code && c.parent()?.tagName() in setOf("div", "td", "section", "article", "main", "figure", "body", "li"))
+                c.replaceWith(Element("pre").appendText(code))
+        }
+        // Heading permalinks ("¶", "#", "🔗") would otherwise end up in every heading.
+        work.select("a.headerlink, a.anchor, a.anchorjs-link, a.heading-anchor, a.header-anchor, a.anchor-link").remove()
+        for (a in work.select("h1 a, h2 a, h3 a, h4 a, h5 a, h6 a")) if (a.text().trim() in setOf("¶", "§", "#", "🔗", "")) a.remove()
         val total = textLen(work.body())
         for (e in work.select("[style*=fixed], [style*=sticky]").toList()) {
             val st = e.attr("style").replace(" ", "").lowercase()

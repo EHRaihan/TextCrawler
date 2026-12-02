@@ -91,6 +91,7 @@ object Urls {
     private val SCHEME_URL = Regex("https?://[^\\s<>\"'`\\[\\]{}|\\\\^]+", RegexOption.IGNORE_CASE)
     private val BARE_DOMAIN = Regex("^(?:www\\.)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*" +
         "\\.[a-z]{2,24}(?::\\d+)?(?:/\\S*)?$", RegexOption.IGNORE_CASE)
+    private val WWW_LINK = Regex("(?<![\\w/.@:-])www\\.[^\\s<>\"'`\\[\\]{}|\\\\^]+", RegexOption.IGNORE_CASE)
     private val TRACKING = Regex("^(utm_[a-z_]+|fbclid|gclid|dclid|msclkid|igshid|mc_cid|mc_eid|_hsenc|_hsmi|yclid)$",
         RegexOption.IGNORE_CASE)
 
@@ -135,11 +136,14 @@ object Urls {
             if (!SCHEME_URL.containsMatchIn(trimmed)) {
                 // A line holding only a bare domain or "www." link.
                 val token = trimUrl(trimmed.trim('<', '>', '"', '\''))
-                if (token.isNotEmpty() && ' ' !in token && BARE_DOMAIN.matches(token)) coerceUserUrl(token)?.let { found += it }
-                continue
+                if (token.isNotEmpty() && ' ' !in token && BARE_DOMAIN.matches(token)) { coerceUserUrl(token)?.let { found += it }; continue }
             }
-            for (m in SCHEME_URL.findAll(trimmed)) {
-                val u = trimUrl(m.value)
+            // http(s) links, and "www.example.com/page" inside prose (bare words without www. don't count), in order.
+            val hits = SCHEME_URL.findAll(trimmed).map { it.range.first to trimUrl(it.value) } +
+                WWW_LINK.findAll(trimmed).mapNotNull { m ->
+                    trimUrl(m.value).takeIf { BARE_DOMAIN.matches(it) }?.let(::coerceUserUrl)?.let { m.range.first to it }
+                }
+            for ((_, u) in hits.sortedBy { it.first }) {
                 val url = parse(u) ?: continue
                 if (url.host.isNullOrEmpty() || ('.' !in url.host && url.host != "localhost")) continue
                 found += u

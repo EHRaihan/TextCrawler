@@ -111,7 +111,7 @@ class Fetcher(
             static(url)
         } catch (e: FetchException) {
             // Auto mode: blocked or "enable JavaScript" answers often work in a real browser engine.
-            if (s.fetchMode == FetchMode.AUTO && canRender && e.diagnosis in setOf(Diagnosis.BOT_CHECK, Diagnosis.LOGIN, Diagnosis.NEEDS_JS)) {
+            if (s.fetchMode == FetchMode.AUTO && canRender && e.diagnosis in setOf(Diagnosis.BOT_CHECK, Diagnosis.BLOCKED, Diagnosis.LOGIN, Diagnosis.NEEDS_JS)) {
                 log("  · ${e.diagnosis.label}; trying the browser engine…")
                 val p = render(url)
                 if (isBotCheck(p.doc.outerHtml())) throw FetchException("Bot check / CAPTCHA at $url", Diagnosis.BOT_CHECK)
@@ -263,7 +263,7 @@ class Fetcher(
             isBotCheck(body) -> Diagnosis.BOT_CHECK
             code == 401 || code == 402 -> Diagnosis.LOGIN
             code == 403 && LOGIN_MARKERS.containsMatchIn(body.take(200_000)) -> Diagnosis.LOGIN
-            code == 403 || code == 503 -> if (JS_SHELL.containsMatchIn(body)) Diagnosis.NEEDS_JS else Diagnosis.BOT_CHECK
+            code == 403 || code == 503 -> if (JS_SHELL.containsMatchIn(body)) Diagnosis.NEEDS_JS else Diagnosis.BLOCKED
             code == 404 || code == 410 -> Diagnosis.NOT_FOUND
             else -> Diagnosis.OTHER
         }

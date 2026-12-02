@@ -201,7 +201,8 @@ class Crawler(
             hub.bySelector -> true
             hub.selfListed -> { log("  · This page is one part of a listed series; following the chain from here."); false }
             // A long article is only an index when its links clearly say "Chapter/Part N".
-            ex.textLen >= CONTENT_PAGE_MIN_TEXT && (hub.links.size <= 3 || !hub.partWords) -> false
+            ex.textLen >= CONTENT_PAGE_MIN_TEXT && (hub.links.size <= 3 || !hub.partWords) &&
+                !(hub.links.size >= 4 && Detect.linkShare(doc) > 0.5) -> false
             else -> true
         }
         return if (isHub) processHub(url, doc, ex, hub!!) else processChain(url, doc, ex, visited)
@@ -345,9 +346,13 @@ class Crawler(
         var curTitle = ex.title
         var n = 1
         while (true) {
-            if (!budgetLeft()) { warn("Stopped after ${s.maxPagesPerLink} pages of “next” links for ${Urls.hostKey(url)} (the “Max pages per link” limit)."); break }
             currentCoroutineContext().ensureActive()
             val next = Detect.findNext(cur, s.nextSelector, visited, emptySet(), curTitle, log) ?: break
+            if (!budgetLeft()) {
+                warn("Stopped after ${s.maxPagesPerLink} page${if (s.maxPagesPerLink == 1) "" else "s"} of “next” links for " +
+                    "${Urls.hostKey(url)} (the “Max pages per link” limit).")
+                break
+            }
             if (!fetcher.allowedByRobots(next)) { log("  · Next page blocked by robots.txt; stopping here."); break }
             n++
             report(n - 1, null, "part $n")
@@ -389,7 +394,8 @@ class Crawler(
             val next = Detect.findNext(doc, s.nextSelector, hashSetOf(Urls.normalize(url)), emptySet(), ex.title)
             val kind = when {
                 s.followLinks -> "follows ${Detect.contentLinks(doc).count { keep(it.first) }} links on the page"
-                hub != null && !hub.selfListed && (ex.textLen < CONTENT_PAGE_MIN_TEXT || (hub.links.size > 3 && hub.partWords)) ->
+                hub != null && !hub.selfListed && (ex.textLen < CONTENT_PAGE_MIN_TEXT || (hub.links.size > 3 &&
+                    (hub.partWords || Detect.linkShare(doc) > 0.5))) ->
                     "index of ${hub.links.count { keep(it.first) }} parts"
                 next != null -> "first page of a chain (next: ${Urls.pathQuery(next)})"
                 else -> "single page"

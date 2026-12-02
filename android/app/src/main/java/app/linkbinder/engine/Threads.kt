@@ -47,10 +47,42 @@ object Threads {
         } catch (e: RateLimitedException) {
             throw e
         } catch (e: Exception) {
-            log("  · Reddit's JSON didn't work (${e.message}); reading old.reddit.com instead.")
-            val page = fetcher.fetch("https://old.reddit.com$path/?limit=500")
-            fromOldReddit(page.doc.outerHtml(), "https://old.reddit.com$path/") ?: throw FetchException("Couldn't read this Reddit thread")
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            // Reddit now answers scripts with a browser check; the phone's browser engine passes it.
+            if (fetcher.canRender) {
+                log("  · Reddit's JSON is blocked (${e.message}); reading the thread in the browser engine.")
+                val page = fetcher.fetch("https://www.reddit.com$path/", forceRender = true)
+                fromShreddit(page.doc.outerHtml(), "https://www.reddit.com$path/")?.let { return it }
+            }
+            log("  · Trying old.reddit.com…")
+            val page = try { fetcher.fetch("https://old.reddit.com$path/?limit=500") } catch (e2: FetchException) { null }
+            page?.let { fromOldReddit(it.doc.outerHtml(), "https://old.reddit.com$path/") }
+                ?: throw FetchException("Reddit asks for a browser check. Set Fetching to Auto or Always render JavaScript, or " +
+                    "use Verify in browser.", app.linkbinder.model.Diagnosis.BOT_CHECK)
         }
+    }
+
+    /** The current reddit.com page (web components: shreddit-post / shreddit-comment), as rendered in the browser. */
+    fun fromShreddit(html: String, url: String): ItemResult? {
+        val doc = Jsoup.parse(html, url)
+        val post = doc.selectFirst("shreddit-post") ?: return null
+        val title = post.attr("post-title").ifBlank { doc.selectFirst("h1")?.text() ?: return null }
+        val blocks = mutableListOf<Block>()
+        blocks += Block(Block.Kind.P, "<i>${Extractor.esc("u/${post.attr("author")} · r/${post.attr("subreddit-prefixed-name").removePrefix("r/")
+            .ifBlank { url.substringAfter("/r/").substringBefore('/') }} · ${post.attr("created-timestamp").take(10)} · ${post.attr("score")} points")}</i>")
+        (post.selectFirst("[slot=text-body]") ?: doc.selectFirst("[slot=text-body]"))?.select("p, li, pre, blockquote")?.forEach {
+            blocks += Block(Block.Kind.P, Extractor.esc(it.text()))
+        }
+        val comments = doc.select("shreddit-comment").take(MAX_COMMENTS).mapNotNull { c ->
+            val body = c.selectFirst("[slot=comment]")?.select("p, li, pre, blockquote")?.map { Extractor.esc(it.text()) }
+                ?.filter { it.isNotBlank() }.orEmpty()
+            if (body.isEmpty()) null
+            else Block(Block.Kind.COMMENT, body.joinToString("<br><br>"), c.attr("depth").toIntOrNull() ?: 0,
+                "u/${c.attr("author").ifBlank { "[deleted]" }} · ${c.selectFirst("time")?.attr("datetime")?.take(10) ?: ""}" +
+                    (c.attr("score").takeIf { it.isNotBlank() }?.let { " · $it points" } ?: ""))
+        }
+        if (comments.isNotEmpty()) { blocks += Block(Block.Kind.H, "Comments (${comments.size})", 2); blocks += comments }
+        return ItemResult(url, title, mutableListOf(Part(title, url, blocks)), kind = "Reddit thread · ${comments.size} comments")
     }
 
     fun fromJson(json: String, url: String): ItemResult? {

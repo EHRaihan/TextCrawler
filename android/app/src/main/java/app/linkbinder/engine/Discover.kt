@@ -20,8 +20,14 @@ class Discover(private val fetcher: Fetcher, private val log: (String) -> Unit =
     suspend fun scan(url: String, only: String = "", skip: String = ""): List<Found> {
         val out = LinkedHashMap<String, Found>()
         fun add(u: String, title: String, source: String) {
-            if (out.size >= MAX_RESULTS || !Urls.isLikelyPage(u) || !Urls.passesFilters(u, only, skip)) return
-            out.putIfAbsent(Urls.normalize(u), Found(u, title.trim().ifEmpty { Urls.pathQuery(u) }, source))
+            if (!Urls.isLikelyPage(u) || !Urls.passesFilters(u, only, skip)) return
+            val key = Urls.normalize(u)
+            val t = title.trim()
+            val prev = out[key]
+            // An image link comes first on many listings; the text link that follows has the real title.
+            if (prev != null) { if (prev.title == titleFromUrl(prev.url) && t.isNotEmpty()) out[key] = prev.copy(title = t); return }
+            if (out.size >= MAX_RESULTS) return
+            out[key] = Found(u, t.ifEmpty { titleFromUrl(u) }, source)
         }
 
         val page = fetcher.fetch(url)
@@ -38,7 +44,10 @@ class Discover(private val fetcher: Fetcher, private val log: (String) -> Unit =
 
         // Sitemaps: from robots.txt, then the usual locations.
         val origin = Urls.origin(page.finalUrl)
-        val section = Urls.pathQuery(url).substringBefore('?').trimEnd('/').substringBeforeLast('/').takeIf { it.length > 1 }
+        // The part of the site the user pasted: "/blog/" -> "/blog", "/docs/home.html" -> "/docs", "/" -> whole site.
+        val path = Urls.pathQuery(url).substringBefore('?')
+        val section = (if (path.endsWith("/") || '.' !in path.substringAfterLast('/')) path.trimEnd('/')
+            else path.substringBeforeLast('/')).takeIf { it.length > 1 }
         val sitemaps = ArrayDeque<String>()
         try {
             Regex("(?im)^\\s*sitemap:\\s*(\\S+)").findAll(fetcher.fetchText("$origin/robots.txt")).forEach { sitemaps += it.groupValues[1] }
@@ -61,6 +70,16 @@ class Discover(private val fetcher: Fetcher, private val log: (String) -> Unit =
         content.forEach { (u, t) -> add(u, t, "page link") }
         log("  · Found ${out.size} link(s) on ${Urls.hostKey(url)}.")
         return out.values.toList()
+    }
+
+    /** "/docs/basic-syntax.html" -> "Basic syntax"; "/2024/05/my-post/" -> "My post". */
+    fun titleFromUrl(u: String): String {
+        val segs = Urls.pathQuery(u).substringBefore('?').trimEnd('/').split('/').filter { it.isNotEmpty() }.toMutableList()
+        // ".../a-light-in-the-attic_1000/index.html": the folder names the page.
+        if (segs.size > 1 && segs.last().substringBeforeLast('.').lowercase() in setOf("index", "default", "home", "main")) segs.removeAt(segs.lastIndex)
+        val leaf = (segs.lastOrNull() ?: "").substringBeforeLast('.').replace(Regex("_\\d+$"), "").replace(Regex("[-_+]+"), " ").trim()
+        if (leaf.isEmpty() || leaf.all { it.isDigit() || it == ' ' }) return Urls.pathQuery(u).ifEmpty { u }
+        return leaf.replaceFirstChar { it.uppercase() }
     }
 
     /** RSS <item><link> / Atom <entry><link href>, with titles. */

@@ -35,7 +35,11 @@ object Structured {
     private fun find(doc: Document, vararg type: String): Map<String, Any?>? =
         nodes(doc).firstOrNull { n -> types(n).any { it in type } }
 
-    private fun esc(t: String) = Extractor.esc(Extractor.plain(t).replace(Regex("\\s+"), " ").trim())
+    /** JSON-LD strings often carry HTML and entities ("can&#039;t"): decode to text, then escape for our blocks. */
+    private fun esc(t: String) = Extractor.esc(org.jsoup.parser.Parser.unescapeEntities(Extractor.plain(t), false)
+        .replace(Regex("\\s+"), " ").trim()
+        // Recipe plugins leave empty or doubled brackets: "(, thinly sliced)", "((optional))".
+        .replace(Regex("\\(\\s*,\\s*"), "(").replace(Regex("\\(\\(([^()]*)\\)\\)"), "($1)").replace(Regex("\\s+\\)"), ")"))
 
     /** "PT1H30M" -> "1 h 30 min". */
     fun duration(iso: String): String {
@@ -114,14 +118,15 @@ object Structured {
             MiniJson.str(r["cookTime"]).takeIf { it.isNotBlank() }?.let { add("<b>Cook</b> ${esc(duration(it))}") }
             MiniJson.str(r["totalTime"]).takeIf { it.isNotBlank() }?.let { add("<b>Total</b> ${esc(duration(it))}") }
             val yields = MiniJson.list(r["recipeYield"]).map { MiniJson.str(it) }.filter { it.isNotBlank() }
-            yields.maxByOrNull { it.length }?.let { y ->
+            yields.maxByOrNull { it.length }?.let { raw ->
+                val y = raw.trim().replace(Regex("^(makes|serves|yields?|servings?)[:\\s]+", RegexOption.IGNORE_CASE), "")
                 add("<b>Makes</b> ${esc(if (scale != 1.0) scaleIngredient(y, scale) else y)}" + if (scale != 1.0) " (×${formatQty(scale)})" else "")
             }
         }
         if (facts.isNotEmpty()) blocks += Block(Block.Kind.BOX, facts.joinToString(" &nbsp;·&nbsp; "), marker = "At a glance")
         if (ingredients.isNotEmpty()) {
             blocks += Block(Block.Kind.H, "Ingredients" + if (scale != 1.0) " (×${formatQty(scale)})" else "", 2)
-            ingredients.forEach { blocks += Block(Block.Kind.LI, esc(scaleIngredient(Extractor.plain(it), scale)), marker = "☐") }
+            ingredients.forEach { blocks += Block(Block.Kind.LI, esc(scaleIngredient(org.jsoup.parser.Parser.unescapeEntities(Extractor.plain(it), false), scale)), marker = "☐") }
         }
         if (steps.isNotEmpty()) {
             blocks += Block(Block.Kind.H, "Method", 2)

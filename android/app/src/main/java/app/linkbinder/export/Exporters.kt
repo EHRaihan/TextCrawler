@@ -84,7 +84,7 @@ object MarkdownExporter {
             if (lastList && !isList) sb.append('\n')
             when (b.kind) {
                 Block.Kind.P -> sb.append(inline(b.html)).append("\n\n")
-                Block.Kind.H -> sb.append("#".repeat((b.level + headingShift).coerceIn(1, 6))).append(' ')
+                Block.Kind.H -> sb.append("#".repeat((b.level - 1 + headingShift).coerceIn(1, 6))).append(' ')
                     .append(Extractor.plain(b.html).trim()).append("\n\n")
                 Block.Kind.LI -> {
                     val indent = "  ".repeat(b.level)

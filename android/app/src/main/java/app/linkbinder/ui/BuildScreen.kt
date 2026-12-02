@@ -356,6 +356,8 @@ private fun diagnosisHelp(d: Diagnosis?): String = when (d) {
     Diagnosis.NEEDS_JS, Diagnosis.EMPTY -> "The page builds its text with JavaScript. Set Fetching to “Always render JavaScript” " +
         "in Website settings, or use Retry with JS after building."
     Diagnosis.BOT_CHECK -> "The site shows a bot check. After building, tap “Verify in browser”, pass the check, then retry."
+    Diagnosis.BLOCKED -> "The site refused LinkBinder (HTTP 403). In Auto mode it already tried the browser engine; after " +
+        "building, “Open in browser” lets you pass any check, then retry."
     Diagnosis.LOGIN -> "The page needs you to be signed in. After building, tap “Sign in in browser”, sign in, then retry."
     Diagnosis.RATE_LIMITED -> "The site is asking for fewer requests. Raise the delay between requests and try later."
     Diagnosis.NOT_FOUND -> "The address doesn't exist (any more). Check the link."
@@ -520,7 +522,7 @@ private fun FailuresCard(vm: MainViewModel, notify: (String) -> Unit) {
                     }
                     when (f.diagnosis) {
                         Diagnosis.NEEDS_JS, Diagnosis.EMPTY -> TextButton(onClick = { vm.retryFailed(withJs = true)?.let(notify) }) { Text("Retry with JS") }
-                        Diagnosis.BOT_CHECK, Diagnosis.LOGIN -> TextButton(onClick = { vm.verifyUrl = f.url }) { Text(f.diagnosis.fix) }
+                        Diagnosis.BOT_CHECK, Diagnosis.LOGIN, Diagnosis.BLOCKED -> TextButton(onClick = { vm.verifyUrl = f.url }) { Text(f.diagnosis.fix) }
                         Diagnosis.RATE_LIMITED -> TextButton(onClick = { vm.retryFailed(slower = true)?.let(notify) }) { Text("Retry slower") }
                         Diagnosis.NOT_FOUND -> {}
                         else -> TextButton(onClick = { vm.retryFailed()?.let(notify) }) { Text("Retry") }
