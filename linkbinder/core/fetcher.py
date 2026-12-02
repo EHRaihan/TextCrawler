@@ -82,7 +82,11 @@ class Fetcher:
         scratch: ScratchSpace,
         log: Callable[[str], None],
         cancel_event: threading.Event,
+        renderer: Optional[Callable[[str, float], tuple]] = None,
     ):
+        # ``renderer(url, timeout) -> (final_url, html)`` lets a host app supply its own
+        # JavaScript-capable engine (e.g. Android's WebView) instead of Playwright.
+        self.renderer = renderer
         self.settings = settings
         self.scratch = scratch
         self.log = log
@@ -141,13 +145,15 @@ class Fetcher:
         page = self._static(url)
         if mode == "auto" and looks_js_dependent(page.html):
             try:
-                self.log("  · Page looks JavaScript-rendered; loading it in a headless browser…")
+                self.log("  · Page needs JavaScript; rendering it in the built-in browser engine…")
                 return self._render(url)
             except BrowserUnavailable as exc:
                 self.log(f"  ! Browser rendering unavailable ({exc}); keeping static HTML.")
         return page
 
     def can_render(self) -> bool:
+        if self.renderer is not None:
+            return True
         if self._browser_failed:
             return False
         try:
@@ -248,7 +254,43 @@ class Fetcher:
         self._pw = None
         raise BrowserUnavailable(f"no usable Chromium/Edge/Chrome found ({last_exc})")
 
+    def _render_external(self, url: str) -> Page:
+        attempts = max(1, self.settings.retries + 1)
+        last_exc = None
+        for attempt in range(1, attempts + 1):
+            self.check_cancel()
+            self._polite_wait()
+            try:
+                final_url, html = self.renderer(url, self.settings.timeout)
+                if html and html.strip():
+                    return Page(url=url, final_url=final_url or url, html=html, rendered=True)
+                last_exc = FetchError("renderer returned an empty page")
+            except Cancelled:
+                raise
+            except Exception as exc:
+                last_exc = exc
+            if attempt < attempts:
+                self.log(f"  · Page render failed ({last_exc}); retry {attempt}/{attempts - 1}")
+                self._sleep(min(2 ** attempt, 30))
+        raise FetchError(f"Could not render {url}: {last_exc}")
+
+    def _wait_for_stable_text(self, page, timeout_ms: int) -> None:
+        """Scripts often fill in the text after the network goes quiet: wait until it stops growing."""
+        deadline = time.monotonic() + min(timeout_ms / 1000.0, 20.0)
+        last, stable = -1, 0
+        while time.monotonic() < deadline and stable < 3:
+            self.check_cancel()
+            page.wait_for_timeout(700)
+            try:
+                n = int(page.evaluate("document.body ? document.body.innerText.length : 0") or 0)
+            except Exception:
+                n = 0
+            stable = stable + 1 if (n == last and n > 0) else 0
+            last = n
+
     def _render(self, url: str) -> Page:
+        if self.renderer is not None:
+            return self._render_external(url)
         ctx = self._ensure_browser()
         attempts = max(1, self.settings.retries + 1)
         last_exc = None
@@ -263,6 +305,7 @@ class Fetcher:
                     page.wait_for_load_state("networkidle", timeout=min(timeout_ms, 10000))
                 except Exception:
                     pass  # long-polling sites never go idle; the DOM is good enough
+                self._wait_for_stable_text(page, timeout_ms)
                 if resp is not None and resp.status in RETRY_STATUS and attempt < attempts:
                     self._sleep(min(2 ** attempt, 30))
                     continue

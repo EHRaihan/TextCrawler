@@ -25,8 +25,8 @@ def output_path_for(settings: Settings) -> Path:
 
 
 def run_job(urls: List[str], settings: Settings, scratch: ScratchSpace, log: Callable[[str], None],
-            progress: ProgressFn, cancel: threading.Event) -> Path:
-    crawler = Crawler(settings, scratch, log, progress, cancel)
+            progress: ProgressFn, cancel: threading.Event, renderer=None) -> Path:
+    crawler = Crawler(settings, scratch, log, progress, cancel, renderer=renderer)
     items = []
     try:
         items = crawler.run(urls)

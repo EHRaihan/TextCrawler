@@ -23,12 +23,12 @@ MAX_CHAIN_PER_PART = 100
 
 class Crawler:
     def __init__(self, settings: Settings, scratch: ScratchSpace, log: Callable[[str], None],
-                 progress: ProgressFn, cancel_event: threading.Event):
+                 progress: ProgressFn, cancel_event: threading.Event, renderer=None):
         self.s = settings
         self.log = log
         self.progress = progress
         self.cancel = cancel_event
-        self.fetcher = Fetcher(settings, scratch, log, cancel_event)
+        self.fetcher = Fetcher(settings, scratch, log, cancel_event, renderer=renderer)
         self._pages = 0
         self._item_idx = 0
         self._item_total = 0

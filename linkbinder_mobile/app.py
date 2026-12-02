@@ -18,6 +18,7 @@ from linkbinder.pipeline import run_job
 from linkbinder.security.scratch import ScratchSpace
 
 from . import platform_io
+from .renderer import WebViewRenderer
 
 INK = "#111827"
 MUTED = "#6B7280"
@@ -135,6 +136,17 @@ class LinkBinderMobile(toga.App):
         root.add(_section("Activity"))
         self.log_view = toga.MultilineTextInput(readonly=True, style=Pack(height=220))
         root.add(self.log_view)
+
+        # Built-in browser engine for JavaScript pages (Android WebView / Edge WebView2).
+        self.js_switch = toga.Switch("Render JavaScript pages (recommended)", value=True,
+                                     style=Pack(margin_top=14))
+        root.add(self.js_switch)
+        root.add(_label("Pages that build their text with JavaScript load in the box below, "
+                        "on this device, before their text is extracted.", size=10, color=MUTED,
+                        margin=(4, 0, 6, 0)))
+        self.webview = toga.WebView(style=Pack(height=260, flex=1))
+        root.add(self.webview)
+        self.renderer = WebViewRenderer(self, self.webview)
         root.add(_label(f"v{__version__} · no analytics, no cloud. Temporary data is wiped after each run.",
                         size=9, color=MUTED, margin=(10, 0, 30, 0)))
 
@@ -176,15 +188,12 @@ class LinkBinderMobile(toga.App):
 
     def on_add(self, widget=None, **kwargs):
         existing = {normalize_url(u) for u in self.urls}
-        added, bad, upgraded = 0, [], 0
+        added, bad = 0, []
         for token in (self.url_input.value or "").split():
             url = coerce_user_url(token)
             if not url:
                 bad.append(token)
                 continue
-            if platform_io.is_android() and url.lower().startswith("http://"):
-                url = "https://" + url[7:]  # Android blocks plain-http traffic by default
-                upgraded += 1
             key = normalize_url(url)
             if key in existing:
                 continue
@@ -193,8 +202,6 @@ class LinkBinderMobile(toga.App):
             added += 1
         self.render_queue()
         msg = f"Added {added} link(s)."
-        if upgraded:
-            msg += f" {upgraded} http link(s) switched to https."
         if bad:
             msg += f" Ignored {len(bad)} invalid entr{'ies' if len(bad) != 1 else 'y'}."
         self.log(msg)
@@ -277,7 +284,7 @@ class LinkBinderMobile(toga.App):
             next_selector=(self.sel_next.value or "").strip(),
             delay=float(self.delay.value if self.delay.value is not None else 1.5),
             max_pages_per_link=int(self.max_pages.value or 300),
-            js_mode="never" if platform_io.is_android() else "auto",
+            js_mode="auto" if self.js_switch.value else "never",
             doc_title=(self.title_input.value or "").strip(),
             toc_include_parts=bool(self.toc_parts.value),
             page_size=self.page_size.value or "A4",
@@ -297,7 +304,9 @@ class LinkBinderMobile(toga.App):
     def _run(self, urls, settings):
         path, error = None, ""
         try:
-            path = run_job(urls, settings, self.scratch, self._thread_log, self._thread_progress, self.cancel_event)
+            renderer = self.renderer.render_blocking if settings.js_mode != "never" else None
+            path = run_job(urls, settings, self.scratch, self._thread_log, self._thread_progress, self.cancel_event,
+                           renderer=renderer)
         except Cancelled:
             error = "Cancelled."
         except Exception as exc:
@@ -307,6 +316,7 @@ class LinkBinderMobile(toga.App):
     def _finished(self, path: Optional[Path], error: str):
         self.worker = None
         self._set_running(False)
+        self.renderer.reset()
         if not path:
             self.progress.value = 0
             self.status.text = error or "Stopped."

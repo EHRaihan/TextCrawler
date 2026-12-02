@@ -62,6 +62,14 @@ SITE = {
                                 "<div class='post-nav'><a href='part-2.html'>Next Part »</a></div>"),
     "/serial/part-2.html": page("Serial - Part 2", para("SER2"),
                                 "<div class='post-nav'><a href='part-3.html'>Next Part »</a></div>"),
+    # Text only appears after JavaScript runs (like most modern sites).
+    "/jsapp.html": """<!doctype html><html><head><title>JS App</title></head><body><div id="root"></div>
+<script src="/a.js"></script><script src="/b.js"></script><script>
+setTimeout(function(){var r=document.getElementById('root');var h='<article><h1>Rendered By Script</h1>';
+for(var i=1;i<=8;i++){h+='<p>JSONLY paragraph '+i+': this text exists only after JavaScript runs, '
++'so a plain HTTP fetch sees an empty page shell.</p>';}r.innerHTML=h+'</article>';},600);
+</script></body></html>""",
+    "/a.js": "", "/b.js": "",
     "/serial/part-3.html": page("Serial - Part 3", para("SER3"),
                                 "<div class='post-nav'><a href='part-1.html'>Back to start</a></div>"),
 }

@@ -23,9 +23,10 @@ phone UI is in `linkbinder_mobile/` (BeeWare Toga). Finished PDFs are saved to *
 opened or shared from the app. Every push to `main` rebuilds the APK on GitHub Actions
 (`.github/workflows/android.yml`) and publishes it as a new Release.
 
-Android limits: JavaScript-rendered pages are not supported (static HTML only), and plain `http://` links are
-upgraded to `https://`. Each build is signed with a fresh debug key, so uninstall the old version before
-installing a new build.
+JavaScript pages are supported. They are rendered on the phone with Android's built-in WebView (the Chrome
+engine), in the "Render JavaScript pages" box at the bottom of the app. The app waits until the page's text stops
+changing, then extracts it. WebView cookies and cache are cleared after each run. Plain `http://` sites work too.
+Each build is signed with a fresh debug key, so uninstall the old version before installing a new build.
 
 ---
 

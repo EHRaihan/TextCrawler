@@ -56,6 +56,21 @@ jobs:
       - name: Build debug APK
         run: |
           briefcase create android --no-input
+          # Allow plain http:// sites (Briefcase's template only allows localhost).
+          cfg=$(find build -path '*/res/xml/network_security_config.xml' | head -n 1)
+          echo "Patching $cfg"
+          cat > "$cfg" <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <network-security-config>
+              <base-config cleartextTrafficPermitted="true">
+                  <trust-anchors>
+                      <certificates src="system" />
+                  </trust-anchors>
+              </base-config>
+          </network-security-config>
+          EOF
+          sed -i 's/^          //' "$cfg"
+          cat "$cfg"
           briefcase build android --no-input
           briefcase package android -p debug-apk --no-input
           ls -la dist
