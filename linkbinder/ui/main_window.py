@@ -1,6 +1,7 @@
 """Main window: link input, ordered queue, selector/settings panels, run controls and log."""
 
 import datetime as _dt
+import json
 import os
 import shutil
 import subprocess
@@ -17,7 +18,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDoubleS
 
 from .. import __app_name__, __version__
 from ..core.urls import coerce_user_url, normalize_url
-from ..models import DEFAULT_USER_AGENT, Settings
+from ..models import DEFAULT_USER_AGENT, PAGE_SIZES, Settings
 from ..pipeline import default_output_dir
 from ..security.scratch import ScratchSpace
 from .worker import ExtractionWorker
@@ -176,6 +177,7 @@ class MainWindow(QMainWindow):
         outer.addWidget(self._build_run_panel())
         self.setCentralWidget(root)
         self._refresh_queue()
+        self._load_options()
         self._set_running(False)
 
     # ------------------------------------------------------------ panels
@@ -245,12 +247,8 @@ class MainWindow(QMainWindow):
         folder_row.addWidget(browse)
         out_form.addRow("Save to folder", folder_row)
 
-        self.page_size = QComboBox()
-        self.page_size.addItems(["A4", "Letter"])
-        out_form.addRow("Page size", self.page_size)
-        self.toc_parts = QCheckBox("List individual parts in the table of contents")
-        out_form.addRow("", self.toc_parts)
         lay.addLayout(out_form)
+        lay.addWidget(Collapsible("PDF layout & style", self._build_pdf_options(), expanded=False))
 
         # Password
         lay.addSpacing(4)
@@ -268,6 +266,14 @@ class MainWindow(QMainWindow):
         pw_form.addRow("Confirm", self.pw2)
         lay.addLayout(pw_form)
         self._toggle_pw(False)
+        self.allow_print = QCheckBox("Allow printing")
+        self.allow_print.setChecked(True)
+        self.allow_copy = QCheckBox("Allow copying text")
+        self.allow_copy.setChecked(True)
+        lay.addWidget(self.allow_print)
+        lay.addWidget(self.allow_copy)
+        lay.addWidget(_hint("Blocking printing/copying is enforced by PDF readers that respect it; "
+                            "it works with or without a password."))
 
         # Selectors (collapsible)
         sel = QWidget()
@@ -364,14 +370,206 @@ class MainWindow(QMainWindow):
         self.progress.setTextVisible(False)
         lay.addWidget(self.progress)
 
+        log_bar = QHBoxLayout()
+        self.log_toggle = QToolButton()
+        self.log_toggle.setObjectName("collapser")
+        self.log_toggle.setText("Details of this run")
+        self.log_toggle.setCheckable(True)
+        self.log_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.log_toggle.setArrowType(Qt.ArrowType.RightArrow)
+        self.log_toggle.toggled.connect(self._toggle_log)
+        log_bar.addWidget(self.log_toggle)
+        self.log_count = QLabel("")
+        self.log_count.setObjectName("muted")
+        log_bar.addWidget(self.log_count, 1)
+        self.log_clear = QPushButton("Clear")
+        self.log_clear.clicked.connect(self._clear_log)
+        log_bar.addWidget(self.log_clear)
+        lay.addLayout(log_bar)
+
         self.log_view = QPlainTextEdit()
         self.log_view.setObjectName("log")
         self.log_view.setReadOnly(True)
         self.log_view.setMaximumBlockCount(5000)
-        self.log_view.setFixedHeight(150)
-        self.log_view.setPlaceholderText("Activity log")
+        self.log_view.setFixedHeight(170)
+        self.log_view.setVisible(False)
         lay.addWidget(self.log_view)
         return card
+
+    def _toggle_log(self, on: bool):
+        self.log_toggle.setArrowType(Qt.ArrowType.DownArrow if on else Qt.ArrowType.RightArrow)
+        self.log_view.setVisible(on)
+
+    def _clear_log(self):
+        self.log_view.clear()
+        self.log_count.setText("")
+
+    # ------------------------------------------------------------ PDF options
+    def _combo(self, items) -> QComboBox:
+        c = QComboBox()
+        for label, value in items:
+            c.addItem(label, value)
+        return c
+
+    def _build_pdf_options(self) -> QWidget:
+        w = QWidget()
+        f = QFormLayout(w)
+        f.setContentsMargins(0, 0, 0, 0)
+        f.setVerticalSpacing(8)
+        f.setHorizontalSpacing(12)
+
+        def head(text):
+            lab = _section(text)
+            f.addRow(lab)
+
+        head("Document")
+        self.opt_author = QLineEdit()
+        self.opt_author.setPlaceholderText("optional")
+        f.addRow("Author", self.opt_author)
+        self.opt_cover = QCheckBox("Cover page")
+        self.opt_toc = QCheckBox("Table of contents (clickable)")
+        self.toc_parts = QCheckBox("List every part in the contents")
+        self.opt_newpage = QCheckBox("Start each link on a new page")
+        self.opt_parthead = QCheckBox("Show part headings (Chapter 1, Part 2…)")
+        self.opt_source = QCheckBox("Show source link under each title")
+        for cb in (self.opt_cover, self.opt_toc, self.toc_parts, self.opt_newpage, self.opt_parthead, self.opt_source):
+            f.addRow("", cb)
+        self.opt_toc.toggled.connect(self.toc_parts.setEnabled)
+
+        head("Page")
+        self.page_size = self._combo([(label, key) for key, (label, _w, _h) in PAGE_SIZES.items()])
+        f.addRow("Paper size", self.page_size)
+        self.opt_orientation = self._combo([("Portrait", "portrait"), ("Landscape", "landscape")])
+        f.addRow("Orientation", self.opt_orientation)
+        self.opt_margin = QDoubleSpinBox()
+        self.opt_margin.setRange(6, 50)
+        self.opt_margin.setSingleStep(1)
+        self.opt_margin.setSuffix(" mm")
+        f.addRow("Margins", self.opt_margin)
+
+        head("Text")
+        self.opt_font = self._combo([("Serif (book)", "serif"), ("Sans-serif", "sans"), ("Monospace", "mono")])
+        f.addRow("Font", self.opt_font)
+        self.opt_font_size = QDoubleSpinBox()
+        self.opt_font_size.setRange(6, 28)
+        self.opt_font_size.setSingleStep(0.5)
+        self.opt_font_size.setSuffix(" pt")
+        f.addRow("Font size", self.opt_font_size)
+        self.opt_spacing = QDoubleSpinBox()
+        self.opt_spacing.setRange(1.0, 2.5)
+        self.opt_spacing.setSingleStep(0.05)
+        self.opt_spacing.setSuffix(" ×")
+        f.addRow("Line spacing", self.opt_spacing)
+        self.opt_align = self._combo([("Justified", "justified"), ("Left-aligned", "left")])
+        f.addRow("Alignment", self.opt_align)
+        self.opt_para = self._combo([("Space between paragraphs", "spaced"), ("First-line indent", "indented")])
+        f.addRow("Paragraphs", self.opt_para)
+        self.opt_theme = self._combo([("White", "white"), ("Sepia", "sepia"), ("Dark", "dark")])
+        f.addRow("Page colour", self.opt_theme)
+
+        head("Header & footer")
+        self.opt_pagenum = QCheckBox("Page numbers")
+        f.addRow("", self.opt_pagenum)
+        self.opt_numpos = self._combo([("Bottom centre", "bottom_center"), ("Bottom right", "bottom_right"),
+                                       ("Top right", "top_right")])
+        f.addRow("Number position", self.opt_numpos)
+        self.opt_numfmt = self._combo([("3", "n"), ("Page 3", "page_n"), ("3 / 20", "n_of_total"),
+                                       ("Page 3 of 20", "page_n_of_total")])
+        f.addRow("Number style", self.opt_numfmt)
+        self.opt_pagenum.toggled.connect(self.opt_numpos.setEnabled)
+        self.opt_pagenum.toggled.connect(self.opt_numfmt.setEnabled)
+        self.opt_header = self._combo([("None", "none"), ("Document title", "document"),
+                                       ("Current section title", "section")])
+        f.addRow("Running header", self.opt_header)
+
+        head("Watermark")
+        self.opt_watermark = QLineEdit()
+        self.opt_watermark.setPlaceholderText("e.g. CONFIDENTIAL (empty = none)")
+        f.addRow("Text", self.opt_watermark)
+        self.opt_wm_opacity = QSpinBox()
+        self.opt_wm_opacity.setRange(2, 40)
+        self.opt_wm_opacity.setSuffix(" %")
+        f.addRow("Opacity", self.opt_wm_opacity)
+
+        reset = QPushButton("Reset style to defaults")
+        reset.clicked.connect(lambda: self._apply_options(Settings()))
+        f.addRow("", reset)
+        return w
+
+    def _set_combo(self, combo: QComboBox, value):
+        i = combo.findData(value)
+        if i >= 0:
+            combo.setCurrentIndex(i)
+
+    def _apply_options(self, s: Settings):
+        self.opt_author.setText(s.author)
+        self.opt_cover.setChecked(s.cover_page)
+        self.opt_toc.setChecked(s.table_of_contents)
+        self.toc_parts.setChecked(s.toc_include_parts)
+        self.toc_parts.setEnabled(s.table_of_contents)
+        self.opt_newpage.setChecked(s.new_page_per_link)
+        self.opt_parthead.setChecked(s.show_part_headings)
+        self.opt_source.setChecked(s.show_source_url)
+        self._set_combo(self.page_size, s.page_size)
+        self._set_combo(self.opt_orientation, s.orientation)
+        self.opt_margin.setValue(s.margin_mm)
+        self._set_combo(self.opt_font, s.font)
+        self.opt_font_size.setValue(s.font_size)
+        self.opt_spacing.setValue(s.line_spacing)
+        self._set_combo(self.opt_align, s.align)
+        self._set_combo(self.opt_para, s.paragraph_style)
+        self._set_combo(self.opt_theme, s.theme)
+        self.opt_pagenum.setChecked(s.page_numbers)
+        self.opt_numpos.setEnabled(s.page_numbers)
+        self.opt_numfmt.setEnabled(s.page_numbers)
+        self._set_combo(self.opt_numpos, s.number_position)
+        self._set_combo(self.opt_numfmt, s.number_format)
+        self._set_combo(self.opt_header, s.running_header)
+        self.opt_watermark.setText(s.watermark)
+        self.opt_wm_opacity.setValue(int(round(s.watermark_opacity * 100)))
+        self.allow_print.setChecked(s.allow_printing)
+        self.allow_copy.setChecked(s.allow_copying)
+
+    def _option_values(self) -> dict:
+        return dict(
+            author=self.opt_author.text().strip(), cover_page=self.opt_cover.isChecked(),
+            table_of_contents=self.opt_toc.isChecked(), toc_include_parts=self.toc_parts.isChecked(),
+            new_page_per_link=self.opt_newpage.isChecked(), show_part_headings=self.opt_parthead.isChecked(),
+            show_source_url=self.opt_source.isChecked(), page_size=self.page_size.currentData(),
+            orientation=self.opt_orientation.currentData(), margin_mm=self.opt_margin.value(),
+            font=self.opt_font.currentData(), font_size=self.opt_font_size.value(),
+            line_spacing=self.opt_spacing.value(), align=self.opt_align.currentData(),
+            paragraph_style=self.opt_para.currentData(), theme=self.opt_theme.currentData(),
+            page_numbers=self.opt_pagenum.isChecked(), number_position=self.opt_numpos.currentData(),
+            number_format=self.opt_numfmt.currentData(), running_header=self.opt_header.currentData(),
+            watermark=self.opt_watermark.text().strip(), watermark_opacity=self.opt_wm_opacity.value() / 100.0,
+            allow_printing=self.allow_print.isChecked(), allow_copying=self.allow_copy.isChecked(),
+        )
+
+    @staticmethod
+    def _options_file() -> Path:
+        base = os.environ.get("APPDATA") or str(Path.home() / ".config")
+        return Path(base) / "LinkBinder" / "pdf_options.json"
+
+    def _load_options(self):
+        s = Settings()
+        try:
+            data = json.loads(self._options_file().read_text(encoding="utf-8"))
+            for k, v in data.items():
+                if hasattr(s, k) and k not in ("password", "output_dir"):
+                    setattr(s, k, v)
+        except (OSError, ValueError):
+            pass
+        self._apply_options(s)
+
+    def _save_options(self):
+        """PDF style only: never the queue, selectors or password."""
+        try:
+            f = self._options_file()
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(json.dumps(self._option_values(), indent=1), encoding="utf-8")
+        except OSError:
+            pass
 
     # ------------------------------------------------------------ queue ops
     def _queue_urls(self) -> List[str]:
@@ -472,6 +670,7 @@ class MainWindow(QMainWindow):
         stamp = _dt.datetime.now().strftime("%H:%M:%S")
         for line in str(msg).splitlines() or [""]:
             self.log_view.appendPlainText(f"{stamp}  {line}")
+        self.log_count.setText(f"{self.log_view.blockCount()} lines")
 
     def _set_running(self, running: bool):
         self.start_btn.setEnabled(not running)
@@ -512,10 +711,9 @@ class MainWindow(QMainWindow):
             user_agent=self.user_agent.text().strip() or DEFAULT_USER_AGENT,
             max_pages_per_link=self.max_pages.value(),
             doc_title=self.doc_title.text().strip(),
-            toc_include_parts=self.toc_parts.isChecked(),
-            page_size=self.page_size.currentText(),
             password=password,
             output_dir=out_dir,
+            **self._option_values(),
         )
 
     # ------------------------------------------------------------- running
@@ -529,6 +727,8 @@ class MainWindow(QMainWindow):
         settings = self._collect_settings()
         if settings is None:
             return
+        self._save_options()
+        self._clear_log()
         self.last_pdf = None
         for b in (self.open_btn, self.saveas_btn, self.folder_btn):
             b.setEnabled(False)

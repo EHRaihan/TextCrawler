@@ -29,15 +29,29 @@ isn't code-signed, so Windows SmartScreen may warn you; click **More info → Ru
 2. Open the downloaded file. If Android asks, allow your browser or file app to **Install unknown apps**.
 3. Tap **Install**. The app isn't from the Play Store, so Android warns you first; this is normal for sideloaded apps.
 
-The Android app uses the same extraction, PDF and encryption engine as the desktop app (`linkbinder/`). Its
-phone UI is in `linkbinder_mobile/` (BeeWare Toga). Finished PDFs are saved to **Downloads/LinkBinder** and can be
-opened or shared from the app. Every push to `main` rebuilds the APK on GitHub Actions
-(`.github/workflows/build.yml`) and publishes it as a new Release.
+It needs Android 10 or newer. The source is in `android/`.
 
-JavaScript pages are supported. They are rendered on the phone with Android's built-in WebView (the Chrome
-engine), in the "Render JavaScript pages" box at the bottom of the app. The app waits until the page's text stops
-changing, then extracts it. WebView cookies and cache are cleared after each run. Plain `http://` sites work too.
-Each build is signed with a fresh debug key, so uninstall the old version before installing a new build.
+The app is native Kotlin with Jetpack Compose, with no Python inside, which keeps it to a few MB. It has three
+tabs:
+
+- **Build:** paste links, or share a page to LinkBinder from your browser. Reorder the queue with ▲ ▼ ✕, then
+  start. The run's details are collapsed and can be cleared.
+- **PDF options:** every layout option listed under *PDF layout* below. Options are remembered; the password
+  never is.
+- **History:** one compact card per run. Expand it to see the links and log. Open, Share or delete the PDF,
+  remove the entry, or **Clear all**. History can be switched off, which deletes it.
+
+How it works:
+
+- **Engine:** a Kotlin port of the desktop engine, using Jsoup with CSS and XPath selectors. It does the same hub
+  and next-page detection and noise removal. JavaScript pages are rendered on the phone in an off-screen WebView
+  (the Chrome engine), whose cookies and cache are cleared after every run.
+- **PDF:** pages are drawn with Android's own PDF engine, so you get justification, hyphenation and any script
+  the phone can show. PDFBox then adds the clickable contents, bookmarks, metadata, and AES-256 with print/copy
+  permissions.
+- **Saving:** PDFs go to **Downloads/LinkBinder**, written straight from memory.
+- **Builds:** every push rebuilds the app on GitHub Actions, and the engine's unit tests run against the same
+  offline test site as the desktop.
 
 ---
 
@@ -163,21 +177,28 @@ Use CSS (`div.entry-content`, `ul.toc a`), or XPath when the selector starts wit
 
 ### PDF layout
 
-A cover page, then a clickable **Contents** page (optionally listing individual parts), then one section per queue
-link. Each section starts on a new page with a large heading and its source URL. Parts appear as sub-headings with
-no blank pages between them. The PDF also has bookmarks, page numbers, 1-inch margins and serif body text. Bold,
-italics, headings, lists, quotes and code blocks are preserved.
+Both apps offer the same options. They are based on what Calibre and Pressbooks expose:
 
-Fonts come from the system (Georgia + Segoe UI/Arial on Windows and macOS, DejaVu/Liberation on Linux). For other
-scripts such as CJK or Arabic, drop Noto fonts into `assets/fonts/` (see the README there).
+| Group | Options |
+|---|---|
+| Document | Title, author (saved in the PDF properties), cover page, clickable table of contents (optionally listing every part), new page per link, part headings, source link under each title |
+| Page | A4, US Letter, A5, US Legal, B5 or 6×9 in; portrait or landscape; margins |
+| Text | Serif, sans or mono font; font size; line spacing; justified or left; spaced or first-line-indent paragraphs; hyphenation (Android) |
+| Look | White, sepia or dark page colour |
+| Header & footer | Page numbers on or off; bottom centre, bottom right or top right; "3", "Page 3", "3 / 20" or "Page 3 of 20"; running header (document title or current section) |
+| Watermark | Your own text, diagonal, with adjustable opacity |
+| Protection | AES-256 password; allow or block printing and copying text |
 
----
+Each link starts on a new page by default. Parts appear as sub-headings with no blank pages between them, and
+the PDF also has bookmarks. Bold, italics, headings, lists, quotes and code blocks are preserved. On the desktop,
+options live under **PDF layout & style** and are remembered in `%APPDATA%\LinkBinder\pdf_options.json`. Only
+style options are saved: never links, selectors or passwords.
 
 ## 4. Privacy & security design
 
 - **No outbound data except the page requests.** No analytics, crash reporting, update checks or telemetry. The
   headless browser (if used) is started with background networking, sync, component updates and metrics turned off.
-- **Nothing is persisted.** The queue, selectors and passwords are not saved between sessions. Scraped text stays
+- **Nothing sensitive is persisted.** The queue, selectors and passwords are never saved; only PDF style options are remembered (and, on Android, the run history you can clear). Scraped text stays
   in memory. The PDF is assembled in memory and encrypted in memory, so an unencrypted copy never touches the disk
   when a password is set.
 - **Ephemeral scratch folder.** This holds only the headless browser profile. It is a private temp folder
@@ -205,7 +226,8 @@ linkbinder/
   core/                    fetcher.py (requests + Playwright), extractor.py (cleaning),
                            detect.py (hub / next detection), crawler.py, selectors.py, urls.py
   pdf/                     generator.py (ReportLab layout, TOC), fonts.py
-  security/                scratch.py (secure wipe), encryption.py (AES-256, atomic write)
+  security/                scratch.py (secure wipe), encryption.py (AES-256, permissions, atomic write)
+android/                   native Kotlin Android app (engine, PDF, Compose UI, unit tests)
 assets/fonts/              optional bundled fonts
 tests/smoke_test.py        offline end-to-end test
 LinkBinder.spec            PyInstaller spec
