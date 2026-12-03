@@ -31,55 +31,13 @@ import app.linkbinder.model.PdfOptions
 import app.linkbinder.model.RunningHeader
 import app.linkbinder.platform.OutputFormat
 
-/** A use-case recipe: a short "what it's for", how to collect the links, and one tap to set the PDF up for it. */
-private class Recipe(val title: String, val forWhat: String, val how: String, val setsUp: String,
-                     val extra: (MainViewModel) -> Unit = {}, val apply: (PdfOptions) -> PdfOptions)
-
-private val recipes = listOf(
-    Recipe(
-        "Offline book", "Web novels, serials, multi-chapter stories",
-        "Paste the story's chapter list, or just chapter 1. LinkBinder finds the chapters, or follows each " +
-            "“Next” link to the end, and binds them in order.",
-        "Book preset · cover · contents · chapter headings · bookmarks (or Save as EPUB for an e-reader)",
-        extra = { vm -> if (vm.format != OutputFormat.EPUB) vm.updateFormat(OutputFormat.PDF) },
-    ) { LayoutPreset.BOOK.applyTo(it).copy(coverPage = true, tableOfContents = true, showPartHeadings = true,
-        bookmarks = true, newPagePerLink = true) },
-    Recipe(
-        "Study pack", "Coding docs, tutorials, course notes",
-        "Paste the tutorial's index page, or each lesson in order. Code blocks keep their line breaks in monospace.",
-        "Clean Modern · compressed images · every part in the contents · bookmarks · clickable links",
-        extra = { vm -> vm.updateFormat(OutputFormat.PDF); vm.updateCrawl(vm.crawl.copy(images = ImageMode.COMPRESSED)) },
-    ) { LayoutPreset.MODERN.applyTo(it).copy(tableOfContents = true, tocListsParts = true, bookmarks = true,
-        webLinks = true, showSourceUrl = true) },
-    Recipe(
-        "AI / NotebookLM bundle", "Feeding many pages to NotebookLM, Claude or ChatGPT",
-        "Put up to dozens of pages in the queue. You get one small, text-only Markdown file (front matter, clean " +
-            "headings) that AI tools read cleanly, with no menus, ads or comments. The result shows its word and token count.",
-        "Markdown · text only · source under titles (switch Save as to PDF if your tool prefers it)",
-        extra = { vm -> vm.updateFormat(OutputFormat.MARKDOWN); vm.updateCrawl(vm.crawl.copy(images = ImageMode.TEXT)) },
-    ) { LayoutPreset.COMPACT.applyTo(it).copy(coverPage = false, tableOfContents = false, webLinks = false,
-        showSourceUrl = true, showPartHeadings = true, pageNumbers = false) },
-    Recipe(
-        "Weekend reading digest", "Articles you collect during the week",
-        "While browsing, tap Share → LinkBinder on any article: it's added to the queue. At the weekend, build once.",
-        "Phone Reader · each article on a new page · bookmarks",
-    ) { LayoutPreset.PHONE.applyTo(it).copy(newPagePerLink = true, bookmarks = true, coverPage = true) },
-    Recipe(
-        "Research archive", "Keeping sources before they change or vanish",
-        "Add the pages you cite. Each one is kept with its source link under the title, so you can quote it later.",
-        "A4 · source links · capture date · section name in the header · “Page 3 of 20”",
-        extra = { vm -> vm.updateFormat(OutputFormat.PDF) },
-    ) { LayoutPreset.MODERN.applyTo(it).copy(pageSize = PageSize.A4, showSourceUrl = true, captureDate = true,
-        runningHeader = RunningHeader.SECTION_TITLE, pageNumbers = true, numberFormat = NumberFormat.PAGE_N_OF_TOTAL) },
-)
-
 private val quickStart = listOf(
     "Collect" to "Paste links (any text that contains them works: a message, an e-mail, a list), Share a page from " +
         "your browser to LinkBinder, import a file, or scan an index page and tick what you want.",
     "Order" to "The queue is the book's order, top first. Drag ≡ to move a link, tap it to rename its chapter, ✕ to remove it. " +
         "Untick links to keep them for later.",
-    "Build" to "Tap Test 1st link to check a site first. Pick a look on the Format tab, then Build. Files go to " +
-        "Downloads/LinkBinder and stay in History. Long builds keep running in the background.",
+    "Build" to "Pick a recipe on the Recipes tab (or set things up yourself under Build settings), tap Test 1st link " +
+        "for a new site, then Build. Files go to Downloads/LinkBinder and stay in History. Long builds keep running in the background.",
 )
 
 private val features = listOf(
@@ -95,7 +53,13 @@ private val features = listOf(
     "Images" to "Text only (smallest), compressed, full quality, or grayscale for e-ink readers. Lazy-loaded images are found.",
     "What to keep (Website settings)" to "Full clean text, an outline of key points, code & commands only, or only " +
         "sections with your keywords. Remove elements by CSS. Recipe pages become clean cards with a servings multiplier.",
-    "Threads" to "Reddit threads keep who said what and how replies nest.",
+    "Threads" to "Stack Exchange, Reddit and forums (XenForo, phpBB, Discourse) keep who wrote what and when. Q&A keeps the " +
+        "accepted and top answers with their first comments; forum quotes are shortened.",
+    "Recipes tab" to "Ready-made setups for stories, e-readers, wikis, Q&A, forums, docs, cooking, AI bundles and more " +
+        "(all with JavaScript on), plus your own: save the current settings as a recipe, apply or delete it later.",
+    "Getting past problems" to "Every link goes through the same procedure: plain request → browser engine (for bot checks, " +
+        "blocks, JavaScript pages) → content-warning pages passed → “Entire work / View all” pages used → you verify in " +
+        "the browser if a check remains. A failed link lists every step tried and what to do next.",
     "Website settings" to "Fetch fast, or render JavaScript when needed or always; auto-scroll and click “load more”; " +
         "URL filters; delays. Save them for a site and they're used for its links automatically.",
     "Clear errors" to "Failed links say why (needs JavaScript, bot check, login, rate-limited) with a one-tap fix, " +
@@ -109,8 +73,8 @@ private val features = listOf(
 )
 
 private val troubleshooting = listOf(
-    "The PDF is blank or text is missing" to "The site builds its pages with JavaScript. In Website settings, " +
-        "turn on Render JavaScript pages.",
+    "The PDF is blank or text is missing" to "The site builds its pages with JavaScript. Apply a recipe (they all use " +
+        "JavaScript), or set Pages are read with = Always render JavaScript in Website settings.",
     "Menus, comments or ads got into the text" to "In Website settings, set Content body to the CSS class of the " +
         "article (e.g. .entry-content), so only that part is kept.",
     "Only the first chapter came out" to "Paste the chapter list page instead, or set Sub-part links / Next-page link " +
@@ -125,8 +89,23 @@ private val troubleshooting = listOf(
     "Forgot the PDF password" to "It can't be recovered (that's what AES-256 means). Build the PDF again with a new one.",
 )
 
+/** The guide: quick start, what the app can do, troubleshooting. Opened from the i button on any tab. */
 @Composable
-fun GuideScreen(vm: MainViewModel, notify: (String) -> Unit, openFormat: () -> Unit) {
+fun GuideDialog(onClose: () -> Unit) {
+    androidx.compose.ui.window.Dialog(onDismissRequest = onClose,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(Modifier.fillMaxSize().background(CanvasBg)) {
+            Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Guide", fontWeight = FontWeight.SemiBold, fontSize = 22.sp, color = Ink, modifier = Modifier.weight(1f))
+                androidx.compose.material3.TextButton(onClick = onClose) { Text("Close", color = Accent) }
+            }
+            GuideContent()
+        }
+    }
+}
+
+@Composable
+private fun GuideContent() {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item {
             Group("Quick start") {
@@ -141,23 +120,6 @@ fun GuideScreen(vm: MainViewModel, notify: (String) -> Unit, openFormat: () -> U
                         }
                     }
                     if (i < quickStart.lastIndex) Divider()
-                }
-            }
-        }
-        item { SectionTitle("Recipes · one tap sets up the PDF", Modifier.padding(start = 4.dp)) }
-        items(recipes) { r ->
-            Panel {
-                Column(Modifier.padding(16.dp)) {
-                    Text(r.title, color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-                    Text(r.forWhat, color = Muted, fontSize = 13.sp)
-                    Text(r.how, color = Ink, fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp))
-                    Text(r.setsUp, color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
-                    Button(onClick = {
-                        vm.updateOptions(r.apply(vm.options))
-                        r.extra(vm)
-                        notify("${r.title} applied — check it on the Format tab")
-                        openFormat()
-                    }, shape = ButtonShape, modifier = Modifier.padding(top = 10.dp)) { Text("Apply recipe") }
                 }
             }
         }

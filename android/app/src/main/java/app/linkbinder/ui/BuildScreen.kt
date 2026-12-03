@@ -62,6 +62,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.font.FontFamily
@@ -91,6 +92,7 @@ fun BuildScreen(vm: MainViewModel, notify: (String) -> Unit) {
     var showDetails by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<Int?>(null) }
     var scanAsk by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
     var draggingUrl by remember { mutableStateOf<String?>(null) }
     var dragOffset by remember { mutableFloatStateOf(0f) }
     val haptic = LocalHapticFeedback.current
@@ -177,24 +179,8 @@ fun BuildScreen(vm: MainViewModel, notify: (String) -> Unit) {
                 color = Muted, fontSize = 12.sp, modifier = Modifier.padding(start = 4.dp, top = 4.dp))
         }
 
-        // ------------------------------------------------------------ output
-        item { OutputCard(vm) }
-        item { WebsiteSettings(vm) }
-        item {
-            Panel {
-                Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                    val c = vm.crawl
-                    SettingSwitch("Follow every link on the page", c.followLinks, { vm.updateCrawl(c.copy(followLinks = it)) },
-                        hint = if (c.followLinks) "Opens each link in the page's content one by one, in order"
-                        else "Off: chapter lists and “next” links are detected automatically. Keep off for Wikipedia-style sites.",
-                        enabled = !vm.running)
-                    if (c.followLinks) SettingSlider("How deep to follow", c.followDepth.toFloat(), 1f..3f, 1f,
-                        { if (it.toInt() == 1) "1 · links on the page" else "${it.toInt()} · links of links" },
-                        { vm.updateCrawl(c.copy(followDepth = it.toInt())) }, enabled = !vm.running)
-                }
-            }
-        }
-        item { AiDrawer(vm) }
+        // ------------------------------------------------------------ settings (one pill, details in a sheet)
+        item { SettingsPill(vm) { showSettings = true } }
 
         // ------------------------------------------------------------ build
         item {
@@ -215,12 +201,8 @@ fun BuildScreen(vm: MainViewModel, notify: (String) -> Unit) {
                     OutlinedButton(onClick = { vm.cancel() }, modifier = Modifier.weight(1f).height(54.dp),
                         shape = ButtonShape) { Text("Cancel") }
                 }
-                if (vm.running) LinearProgressIndicator(
-                    progress = { vm.progress }, color = Accent, trackColor = Hairline,
-                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
-                )
+                if (vm.running) AntCrawl(vm.progress, paused = vm.paused, modifier = Modifier.padding(top = 10.dp))
                 if (vm.status.isNotEmpty() && (vm.running || vm.result == null)) Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (vm.running) { AntMark(18); Gap(6) }
                     Text(vm.status, color = Muted, fontSize = 13.sp, style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"))
                 }
             }
@@ -248,6 +230,8 @@ fun BuildScreen(vm: MainViewModel, notify: (String) -> Unit) {
     }
 
     // ------------------------------------------------------------ dialogs
+    if (showSettings) SettingsSheet(vm) { showSettings = false }
+
     if (confirmClear) AlertDialog(
         onDismissRequest = { confirmClear = false },
         title = { Text("Clear queue?") }, text = { Text("Remove all ${vm.queue.size} links from the queue.") },
@@ -462,6 +446,10 @@ private fun WebsiteSettings(vm: MainViewModel) {
                         selectedLabelColor = Accent))
             }
         }
+        SettingSlider("Q&A: answers kept", c.threadAnswers.toFloat(), 0f..20f, 1f,
+            { if (it.toInt() == 0) "all" else "top ${it.toInt()}" }, { set(c.copy(threadAnswers = it.toInt())) })
+        SettingSlider("Comments under each post", c.threadComments.toFloat(), -1f..10f, 1f,
+            { when (it.toInt()) { -1 -> "all"; 0 -> "none"; else -> "first ${it.toInt()}" } }, { set(c.copy(threadComments = it.toInt())) })
         SettingText("Content body (CSS or XPath)", c.contentSelector, { set(c.copy(contentSelector = it)) }, "auto")
         SettingText("Remove elements (CSS or XPath)", c.excludeSelector, { set(c.copy(excludeSelector = it)) },
             "e.g. .author-note, #comments")
@@ -674,6 +662,66 @@ private fun QueueRow(vm: MainViewModel, q: app.linkbinder.model.QueueItem, dragg
             )
         }, contentAlignment = Alignment.Center) {
             Icon(Icons.Filled.Menu, "Drag to reorder", tint = if (vm.running) Hairline else Muted)
+        }
+    }
+}
+
+/** One compact line for everything that shapes a build; tap it for the full settings sheet. */
+@Composable
+private fun SettingsPill(vm: MainViewModel, onOpen: () -> Unit) {
+    val c = vm.crawl
+    val custom = c.contentSelector.isNotBlank() || c.linkSelector.isNotBlank() || c.nextSelector.isNotBlank() ||
+        c.excludeSelector.isNotBlank() || c.onlyMatching.isNotBlank() || c.skipMatching.isNotBlank() || c.followLinks ||
+        c.extractMode != ExtractMode.FULL || vm.ai.enabled
+    val js = when (c.fetchMode) { FetchMode.AUTO -> "JS when needed"; FetchMode.HTTP -> "no JS"; FetchMode.JS -> "JS on" }
+    val summary = listOf(vm.format.label.substringBefore(',').substringBefore(" e-book"), c.images.label, js) +
+        (if (vm.separateFiles) listOf("one file per link") else emptyList())
+    Row(Modifier.fillMaxWidth().clip(CardShape).background(CardBg).clickable(onClick = onOpen).heightIn(min = 52.dp)
+        .padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("⚙", color = Muted, fontSize = 18.sp)
+        Gap(10)
+        Column(Modifier.weight(1f)) {
+            Text("Build settings", color = Ink, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+            Text(summary.joinToString(" · "), color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (custom) { Box(Modifier.size(8.dp).background(Accent, CircleShape)); Gap(8) }
+        Icon(Icons.Filled.KeyboardArrowUp, "Open settings", tint = Muted)
+    }
+}
+
+/** Output, website settings, following links and AI: everything that used to crowd the Build tab. */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun SettingsSheet(vm: MainViewModel, onClose: () -> Unit) {
+    androidx.compose.material3.ModalBottomSheet(onDismissRequest = onClose, containerColor = CanvasBg,
+        sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            item {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Build settings", fontWeight = FontWeight.SemiBold, fontSize = 18.sp, color = Ink, modifier = Modifier.weight(1f))
+                    TextButton(onClick = onClose) { Text("Done", color = Accent) }
+                }
+            }
+            item { SectionTitle("Output", Modifier.padding(start = 4.dp)) }
+            item { OutputCard(vm) }
+            item { SectionTitle("Reading the sites", Modifier.padding(start = 4.dp, top = 4.dp)) }
+            item { WebsiteSettings(vm) }
+            item {
+                Panel {
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                        val c = vm.crawl
+                        SettingSwitch("Follow every link on the page", c.followLinks, { vm.updateCrawl(c.copy(followLinks = it)) },
+                            hint = if (c.followLinks) "Opens each link in the page's content one by one, in order"
+                            else "Off: chapter lists and “next” links are detected automatically. Keep off for Wikipedia-style sites.",
+                            enabled = !vm.running)
+                        if (c.followLinks) SettingSlider("How deep to follow", c.followDepth.toFloat(), 1f..3f, 1f,
+                            { if (it.toInt() == 1) "1 · links on the page" else "${it.toInt()} · links of links" },
+                            { vm.updateCrawl(c.copy(followDepth = it.toInt())) }, enabled = !vm.running)
+                    }
+                }
+            }
+            item { AiDrawer(vm) }
         }
     }
 }

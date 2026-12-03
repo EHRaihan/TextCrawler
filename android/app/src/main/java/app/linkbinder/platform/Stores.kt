@@ -185,6 +185,20 @@ enum class AiTask(val label: String, val hint: String) {
     CUSTOM("Custom prompt", "Your own one-line instruction"),
 }
 
+/** A recipe the user saved: every Format option (not the password), the website settings and the output. */
+data class CustomRecipe(val id: Long, val name: String, val note: String, val options: String, val crawl: String,
+                        val format: String, val separate: Boolean) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id); put("name", name); put("note", note); put("options", options); put("crawl", crawl)
+        put("format", format); put("separate", separate)
+    }
+
+    companion object {
+        fun fromJson(o: JSONObject) = CustomRecipe(o.optLong("id"), o.optString("name"), o.optString("note"),
+            o.optString("options"), o.optString("crawl"), o.optString("format", "PDF"), o.optBoolean("separate"))
+    }
+}
+
 /** Options, queue and settings. The PDF password is never written to disk. */
 class Prefs(context: Context) {
     private val sp = context.getSharedPreferences("linkbinder", Context.MODE_PRIVATE)
@@ -243,6 +257,12 @@ class Prefs(context: Context) {
     var removeBuilt: Boolean
         get() = sp.getBoolean("remove_built", false)
         set(value) { sp.edit().putBoolean("remove_built", value).apply() }
+
+    var recipes: List<CustomRecipe>
+        get() = try {
+            JSONArray(sp.getString("recipes", "[]")).let { a -> List(a.length()) { CustomRecipe.fromJson(a.getJSONObject(it)) } }
+        } catch (e: Exception) { emptyList() }
+        set(value) { sp.edit().putString("recipes", JSONArray().apply { value.forEach { put(it.toJson()) } }.toString()).apply() }
 
     var ai: AiSettings
         get() = AiSettings.fromJson(sp.getString("ai", null))

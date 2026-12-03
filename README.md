@@ -55,8 +55,18 @@ tabs:
   text on white. Options are remembered; the password never is.
 - **History:** one compact card per run. Open, Share or delete its file(s), **rebuild** it in another format, or
   **check a series for new chapters** (full updated book or new chapters only), from cached pages.
-- **Guide:** quick start, one-tap recipes (offline book, study pack, AI/NotebookLM bundle, weekend digest,
-  research archive), what each feature does, and a troubleshooting list.
+- **Recipes:** one-tap setups for web novels and stories, e-readers, wikis, Q&A threads, forums, docs, code cheat
+  sheets, cooking, AI bundles, weekend digests and research archives. All of them read pages with JavaScript on.
+  Save your current settings as your own recipe, and apply or delete it later.
+- **Guide** (the i button on every tab): quick start, what each feature does, and troubleshooting.
+- **Build tab layout:** the link box, the queue and the Build button. Everything else (output, website settings,
+  following links, AI) sits in one **Build settings** sheet. While a build runs, ants march along the progress bar.
+- **Threads:** Stack Exchange sites, Reddit and forums (XenForo, phpBB, Discourse) keep who wrote what. Q&A keeps
+  the accepted and top-voted answers (5 by default) with their first 3 comments, and counts the rest. Forum quotes
+  are shortened.
+- **Access procedure:** every link goes through the same steps: plain request, then the browser engine, then
+  content-warning pages, "Entire work / View all" pages, and finally Verify in browser. A failed link lists every
+  step tried and what to do next. See `docs/access-procedure.md`.
 
 How it works:
 

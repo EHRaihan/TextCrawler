@@ -183,6 +183,26 @@ object Detect {
         return Hub(links, selfListed, partWords = partWords)
     }
 
+    private val WHOLE_TEXT = Regex("^(entire work|full work|whole (work|story|book)|view (all|full|entire|whole)( (chapters|pages|story|thread))?|" +
+        "(show|read|view) (the )?(all|entire|full|whole) (chapters|story|text|work)|(single|one)[- ]page( (view|version|mode))?|" +
+        "all (chapters )?on one page|print( (view|version|this (page|story|article)))?|printer[- ]friendly( (version|page))?)$",
+        RegexOption.IGNORE_CASE)
+
+    /**
+     * A link to the same text on one page ("Entire Work", "View all", "Single page", "Print version"): one request
+     * instead of one per chapter or page, which is gentler on rate-limited sites. Null when there is none.
+     */
+    fun wholeTextLink(doc: Document): String? {
+        val here = Urls.normalize(doc.location())
+        for (a in doc.select("a[href]")) {
+            val label = textOf(a).trim().trimEnd('.', '»', '›', '→').trim()
+            if (label.length > 40 || !WHOLE_TEXT.matches(label)) continue
+            val u = Urls.absolutize(doc.location(), a.attr("href")) ?: continue
+            if (Urls.sameSite(u, doc.location()) && Urls.normalize(u) != here) return u
+        }
+        return null
+    }
+
     /**
      * Share of the main content's text that is link text. A table-of-contents page is mostly links (> 0.5);
      * an article that merely contains numbered links (Wikipedia) is well below that.

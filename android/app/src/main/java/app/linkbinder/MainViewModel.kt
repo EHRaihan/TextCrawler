@@ -38,6 +38,7 @@ import app.linkbinder.pdf.PdfFinisher
 import app.linkbinder.platform.Ai
 import app.linkbinder.platform.AiSettings
 import app.linkbinder.platform.CrawlService
+import app.linkbinder.platform.CustomRecipe
 import app.linkbinder.platform.Files
 import app.linkbinder.platform.Fonts
 import app.linkbinder.platform.HistoryEntry
@@ -161,6 +162,25 @@ class MainViewModel private constructor(private val app: Application) {
     fun updateSeparate(on: Boolean) { separateFiles = on; prefs.separateFiles = on }
     fun updateRemoveBuilt(on: Boolean) { removeBuilt = on; prefs.removeBuilt = on }
     fun updateAi(a: AiSettings) { ai = a; prefs.ai = a }
+
+    // ---------------------------------------------------------------- recipes
+    val customRecipes = mutableStateListOf<CustomRecipe>().apply { addAll(prefs.recipes) }
+
+    /** Applies a recipe's settings (the password you typed stays). */
+    fun applyRecipe(o: PdfOptions, c: CrawlSettings, f: OutputFormat, separate: Boolean) {
+        updateOptions(o.copy(password = options.password)); updateCrawl(c); updateFormat(f); updateSeparate(separate)
+    }
+
+    fun applyCustomRecipe(r: CustomRecipe) = applyRecipe(PdfOptions.fromJson(r.options),
+        CrawlSettings.fromJson(r.crawl), runCatching { OutputFormat.valueOf(r.format) }.getOrDefault(OutputFormat.PDF), r.separate)
+
+    fun saveCustomRecipe(name: String, note: String) {
+        customRecipes.add(0, CustomRecipe(System.currentTimeMillis(), name.trim().ifEmpty { "My recipe" },
+            note.trim(), options.copy(password = "").toJson(), crawl.toJson(), format.name, separateFiles))
+        prefs.recipes = customRecipes.toList()
+    }
+
+    fun deleteCustomRecipe(id: Long) { customRecipes.removeAll { it.id == id }; prefs.recipes = customRecipes.toList() }
 
     /** Host whose saved rules the Website settings refer to: the first selected link's site. */
     val rulesHost: String? get() = queue.firstOrNull { it.selected }?.url?.let(Urls::hostKey)?.takeIf { it.isNotEmpty() }

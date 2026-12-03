@@ -94,6 +94,10 @@ data class CrawlSettings(
     val autoScroll: Boolean = false,
     /** JS rendering: click this element before reading the page ("Load more", "Show all"…). */
     val clickSelector: String = "",
+    /** Q&A and forum threads: how many answers to keep (accepted first, then by votes); 0 = all. */
+    val threadAnswers: Int = 5,
+    /** Comments kept under each post; the rest are summarised as "N more comments". 0 = none, -1 = all. */
+    val threadComments: Int = 3,
 ) {
     val renderJs: Boolean get() = fetchMode != FetchMode.HTTP
 
@@ -105,6 +109,7 @@ data class CrawlSettings(
         put("skipMatching", skipMatching); put("extractMode", extractMode.name); put("keywords", keywords)
         put("cleanRecipes", cleanRecipes); put("recipeScale", recipeScale); put("images", images.name)
         put("autoScroll", autoScroll); put("clickSelector", clickSelector)
+        put("threadAnswers", threadAnswers); put("threadComments", threadComments)
     }.toString()
 
     companion object {
@@ -126,6 +131,7 @@ data class CrawlSettings(
                     keywords = o.optString("keywords"), cleanRecipes = o.optBoolean("cleanRecipes", true),
                     recipeScale = o.optDouble("recipeScale", 1.0), images = o.enum("images", d.images),
                     autoScroll = o.optBoolean("autoScroll"), clickSelector = o.optString("clickSelector"),
+                    threadAnswers = o.optInt("threadAnswers", d.threadAnswers), threadComments = o.optInt("threadComments", d.threadComments),
                 )
             } catch (e: Exception) { CrawlSettings() }
         }

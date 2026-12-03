@@ -13,7 +13,8 @@ It has two apps that share the same behaviour, each with its own engine port:
   - `Urls` (normalize, isLikelyPage, `extractLinks` for messy pastes, `passesFilters`), `Extractor` (noise removal,
     blocks, `ExtractOptions`: exclude selector, images, extract modes, page fixes)
   - `Detect` (hub/chapter lists, next links, `contentLinks`, `linkShare`), `Robots`, `Discover` (scan: hub + feeds + sitemaps)
-  - `Structured` (JSON-LD recipe/FAQ/HowTo/byline via `MiniJson`), `Threads` (Reddit JSON, shreddit, old.reddit)
+  - `Structured` (JSON-LD recipe/FAQ/HowTo/byline via `MiniJson`), `Threads` (Reddit JSON, shreddit, old.reddit),
+    `Forums` (Stack Exchange, XenForo, phpBB, Discourse threads, by platform, never per site)
   - `Fetcher` (HttpURLConnection, retries, 429 slow-down, `FetchMode`, `Diagnosis` on errors, cookies, local imports)
   - `Crawler`: hub / chain / follow modes, per-site rules, filters, `probe` (Test 1st link), `update` (new chapters)
 - `export/Exporters.kt`: EPUB 3 and Markdown (single, split .zip, `_assets/`) writers, pure Kotlin.
@@ -22,9 +23,13 @@ It has two apps that share the same behaviour, each with its own engine port:
 - `platform/`: `WebViewRenderer` (asset blocker, auto-scroll, click), `Files`, `Stores` (prefs, queue, site rules,
   history, `ResultCache`, AI settings), `Images`, `Imports`, `Ai`, `CrawlService` (foreground notification).
 - `MainViewModel.kt` is an app-wide session (not an AndroidViewModel), so runs survive the activity. `ui/`: Build /
-  Format / History / Guide tabs; `Components.kt` holds the design tokens and setting widgets.
+  Format / History / Recipes tabs (built-in + custom recipes), Guide dialog behind the i button, Build settings sheet; `Components.kt` holds the design tokens and setting widgets.
 - Tests: `src/test/.../` (`CrawlerTest`, `UrlsTest`, `ExtractorLinkTest`, `FeaturesTest`; `LiveSitesTest` runs only with
   `LIVE_SITES=1`) and `src/androidTest/.../DeviceTest` (PDF/images on a device or emulator).
+
+## Access procedure
+`docs/access-procedure.md` is the one ladder every link goes through (plain → browser engine → interstitials →
+whole-text page → user verify), with an error catalogue. The user doesn't want per-site modes: add general steps there.
 
 ## Build and test
 - **CI is the build machine.** `.github/workflows/build.yml` runs on every push to `main`:

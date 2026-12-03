@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -39,6 +40,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -55,7 +57,8 @@ import app.linkbinder.ui.Accent
 import app.linkbinder.ui.AccentMuted
 import app.linkbinder.ui.AntMark
 import app.linkbinder.ui.CanvasBg
-import app.linkbinder.ui.GuideScreen
+import app.linkbinder.ui.GuideDialog
+import app.linkbinder.ui.RecipesScreen
 import app.linkbinder.ui.Hairline
 import app.linkbinder.ui.HistoryScreen
 import app.linkbinder.ui.Ink
@@ -111,7 +114,8 @@ private fun App(vm: MainViewModel) {
     val scope = rememberCoroutineScope()
     val notify: (String) -> Unit = { msg -> scope.launch { snack.showSnackbar(msg) } }
     val tabs = listOf(Triple("Build", Icons.Filled.Home, 0), Triple("Format", Icons.Filled.Edit, 1),
-        Triple("History", Icons.Filled.DateRange, 2), Triple("Guide", Icons.Filled.Info, 3))
+        Triple("History", Icons.Filled.DateRange, 2), Triple("Recipes", Icons.Filled.Star, 3))
+    var guide by rememberSaveable { mutableStateOf(false) }
 
     Scaffold(
         containerColor = CanvasBg,
@@ -125,10 +129,9 @@ private fun App(vm: MainViewModel) {
                     } else Text(tabs[tab].first, fontWeight = FontWeight.SemiBold, color = Ink)
                 },
                 actions = {
-                    when (tab) {
-                        0 -> IconButton(onClick = { tab = 3 }) { Icon(Icons.Filled.Info, contentDescription = "Guide", tint = Muted) }
-                        1 -> TextButton(onClick = { vm.showPreview = true }) { Text("Preview", color = Accent) }
-                    }
+                    if (tab == 1) TextButton(onClick = { vm.showPreview = true }) { Text("Preview", color = Accent) }
+                    // The guide (what the app can do, troubleshooting) is one tap away on every tab.
+                    IconButton(onClick = { guide = true }) { Icon(Icons.Filled.Info, contentDescription = "Guide", tint = Muted) }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = CanvasBg),
             )
@@ -156,8 +159,9 @@ private fun App(vm: MainViewModel) {
                 0 -> BuildScreen(vm, notify)
                 1 -> OptionsScreen(vm, notify)
                 2 -> HistoryScreen(vm, notify)
-                else -> GuideScreen(vm, notify, openFormat = { tab = 1 })
+                else -> RecipesScreen(vm, notify, openBuild = { tab = 0 })
             }
         }
     }
+    if (guide) GuideDialog(onClose = { guide = false })
 }

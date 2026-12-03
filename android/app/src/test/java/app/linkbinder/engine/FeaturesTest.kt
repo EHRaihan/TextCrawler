@@ -346,4 +346,74 @@ class FeaturesTest {
     @Test fun cloudflare503IsABotCheckNotARetry() {
         assertEquals(Diagnosis.BOT_CHECK, Fetcher.diagnose(503, "<title>Just a moment...</title><script src='/cdn-cgi/challenge-platform/h/b'></script>"))
     }
+
+    // ------------------------------------------------------------ threads (platforms)
+    private fun seAnswer(score: Int, accepted: Boolean, text: String, comments: Int) =
+        """<div class="answer${if (accepted) " accepted-answer" else ""}" data-score="$score"><div class="js-post-body"><p>$text ${filler}</p>
+           <pre><code>code_$text()</code></pre></div><div class="post-signature"><div class="user-details"><a>user_$text</a></div></div>
+           <div class="comments"><ul>${(1..comments).joinToString("") { "<li class='comment'><span class='comment-copy'>c$it on $text</span> <a class='comment-user'>cu$it</a></li>" }}</ul></div></div>"""
+
+    @Test fun stackExchangeKeepsTopAnswersAndFewComments() {
+        val html = """<html><head><title>How to x? - Stack Overflow</title></head><body><div id="question-header"><h1>How to x?</h1></div>
+            <div id="question" class="question" data-questionid="1"><div class="js-vote-count">12</div><div class="js-post-body"><p>QBODY $filler</p></div>
+            <div class="post-signature owner"><div class="user-details"><a>asker</a></div></div>
+            <div class="comments"><ul><li class="comment"><span class="comment-copy">qc1</span><a class="comment-user">u1</a></li></ul></div>
+            <a class="js-show-link">Show 7 more comments</a></div>
+            <div id="answers">${seAnswer(3, false, "low", 1)}${seAnswer(50, false, "top", 6)}${seAnswer(1, true, "acc", 0)}${seAnswer(9, false, "mid", 0)}</div>
+            </body></html>"""
+        val ex = Forums.read(Jsoup.parse(html, "https://stackoverflow.com/q/1"), Forums.Limits(answers = 2, comments = 3)) { el ->
+            Extractor.extract(Jsoup.parse("<div class=x>${el.html()}</div>"), opts = ExtractOptions(contentSelector = ".x")).blocks }!!
+        assertEquals("How to x?", ex.title)
+        val t = ex.blocks.joinToString(" ¦ ") { "${it.kind}|${it.marker}|${Extractor.plain(it.html)}" }
+        // Accepted first, then highest score; only 2 answers kept.
+        val accIdx = t.indexOf("✓ Accepted answer · by user_acc"); val topIdx = t.indexOf("Answer · by user_top · 50 votes")
+        assertTrue(t, accIdx in 0 until topIdx)
+        assertFalse(t, "user_low" in t || "user_mid" in t)
+        assertTrue(t, "Answers (top 2 of 4)" in t && "2 more answer(s) not included" in t)
+        assertTrue(t, "PRE||code_top()" in t)                                   // code kept
+        assertTrue(t, "7 more comments not included" in t)                        // question: 1 shown + 7 hidden on the page
+        assertTrue(t, "COMMENT|cu3|c3 on top" in t && "c4 on top" !in t && "3 more comments not included" in t)
+    }
+
+    @Test fun xenForoPostsWithTrimmedQuotes() {
+        val long = "word ".repeat(100)
+        val html = """<html><body><h1 class="p-title-value">Thread title</h1>
+            <article class="message message--post" data-author="alice"><time class="u-dt" datetime="2024-01-02T10:00:00"></time>
+              <div class="message-body"><div class="bbWrapper">First post. $filler</div></div></article>
+            <article class="message message--post" data-author="bob"><div class="message-body"><div class="bbWrapper">
+              <blockquote class="bbCodeBlock bbCodeBlock--quote" data-quote="alice"><div class="bbCodeBlock-title">alice said:</div>$long</blockquote>
+              Reply text. $filler</div></div></article></body></html>"""
+        val ex = Forums.read(Jsoup.parse(html, "https://forum.example/threads/1"), Forums.Limits()) { el ->
+            Extractor.extract(Jsoup.parse("<div class=x>${el.html()}</div>"), opts = ExtractOptions(contentSelector = ".x")).blocks }!!
+        assertEquals("Thread title", ex.title)
+        val metas = ex.blocks.filter { it.kind == Block.Kind.COMMENT }.map { it.marker }
+        assertEquals(listOf("alice · 2024-01-02", "bob"), metas)
+        val quote = ex.blocks.first { it.kind == Block.Kind.QUOTE }
+        assertTrue(Extractor.plain(quote.html).startsWith("alice: word") && Extractor.plain(quote.html).length < 260)
+    }
+
+    @Test fun notAThread() = assertNull(Forums.read(Jsoup.parse("<html><body><p>hi</p></body></html>"), Forums.Limits()) { emptyList() })
+
+    // ------------------------------------------------------------ access procedure steps
+    @Test fun wholeTextLinks() {
+        fun link(label: String) = Detect.wholeTextLink(Jsoup.parse("<a href='/w/1?view_full_work=true'>$label</a><a href='/x'>Other</a>",
+            "https://s.com/w/1/chapters/1"))
+        assertEquals("https://s.com/w/1?view_full_work=true", link("Entire Work"))
+        assertEquals("https://s.com/w/1?view_full_work=true", link("View all chapters"))
+        assertEquals("https://s.com/w/1?view_full_work=true", link("Printer-friendly version"))
+        assertNull(link("Entire collection of the archive and much more text here"))
+        assertNull(link("Next chapter"))
+    }
+
+    @Test fun proceedLabels() {
+        for (ok in listOf("Yes, Continue", "Proceed", "I am over 18", "I agree", "Enter site", "View adult content", "Continue to story"))
+            assertTrue(ok, Fetcher.PROCEED.matches(ok))
+        for (no in listOf("Cancel", "No", "Go back", "Log in"))
+            assertFalse(no, Fetcher.PROCEED.matches(no))
+    }
+
+    @Test fun nextStepsAreGiven() {
+        assertTrue(Fetcher.nextStep(Diagnosis.BOT_CHECK).contains("Verify in browser"))
+        assertTrue(Fetcher.nextStep(Diagnosis.EMPTY).contains("Retry with JS"))
+    }
 }

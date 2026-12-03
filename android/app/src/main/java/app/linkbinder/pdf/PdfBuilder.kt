@@ -263,7 +263,8 @@ class PdfBuilder(private val o: PdfOptions, private val imageSizes: Map<String, 
                 val indent = 12f * min(b.level, 8) + 6f
                 flow.gap(fs * 0.6f)
                 flow.add(layout(b.marker, commentMeta, cw - indent, justify = false, spacing = 1.1f), x = indent, keepNext = fs * 2.5f, deco = Deco.BAR)
-                flow.add(layout(rich(b.html), commentBody, cw - indent, justify = false), x = indent, deco = Deco.BAR)
+                if (Extractor.plain(b.html).isNotBlank())
+                    flow.add(layout(rich(b.html), commentBody, cw - indent, justify = false), x = indent, deco = Deco.BAR)
             }
             Block.Kind.BOX -> {
                 val s = SpannableStringBuilder(b.marker.ifEmpty { "Note" })

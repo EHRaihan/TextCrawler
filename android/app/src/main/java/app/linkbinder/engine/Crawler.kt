@@ -50,7 +50,18 @@ class Crawler(
         keywords = s.keywords.split(',').map { it.trim() }.filter { it.isNotEmpty() },
     )
 
+    /** One forum/Q&A post's body, with code, lists and links kept. */
+    private fun postBlocks(el: org.jsoup.nodes.Element): List<app.linkbinder.model.Block> {
+        val shell = Document.createShell(el.ownerDocument()?.location() ?: "")
+        val box = shell.body().appendElement("div").addClass("lb-post")
+        el.childNodes().forEach { box.appendChild(it.clone()) }
+        return Extractor.extract(shell, log = {}, opts = opts().copy(contentSelector = ".lb-post", fingerprint = "",
+            mode = app.linkbinder.model.ExtractMode.FULL, keywords = emptyList())).blocks
+    }
+
     private fun extract(doc: Document, excludeUrls: Set<String> = emptySet()): Extracted {
+        if (s.contentSelector.isBlank())
+            Forums.read(doc, Forums.Limits(s.threadAnswers, s.threadComments), ::postBlocks)?.let { return it }
         currentHost = Urls.hostKey(doc.location())
         val ex = Extractor.extract(doc, excludeUrls = excludeUrls, log = log, opts = opts())
         if (ex.fingerprint.isNotEmpty()) fingerprints[currentHost] = ex.fingerprint
@@ -213,6 +224,22 @@ class Crawler(
     }
 
     private suspend fun processDetected(url: String, doc: Document, ex: Extracted, visited: MutableSet<String>): ItemResult {
+        // Procedure step: if the site offers the whole text on one page, read that one page instead of every chapter.
+        if (s.linkSelector.isBlank() && s.nextSelector.isBlank()) Detect.wholeTextLink(doc)?.let { whole ->
+            try {
+                log("  · The page links to the whole text on one page; reading that instead of each part.")
+                val (d2, e2) = load(whole, visited)
+                if (e2.textLen > ex.textLen * 1.3) {
+                    return ItemResult(url, ex.title.ifEmpty { e2.title }, mutableListOf(Part(e2.title, d2.location(), e2.blocks.toMutableList())),
+                        kind = "whole text on one page")
+                }
+                log("    · That page wasn't longer; using the normal way.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log("    · Couldn't read it (${e.message}); using the normal way.")
+            }
+        }
         val hub = Detect.detectHub(doc, s.linkSelector, log)
         val isHub = when {
             hub == null -> false

@@ -45,6 +45,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -217,3 +221,25 @@ fun AntMark(sizeDp: Int, alpha: Float = 1f, modifier: Modifier = Modifier) = Ima
     painterResource(R.drawable.ic_ant), contentDescription = null, alpha = alpha,
     modifier = modifier.size(sizeDp.dp),
 )
+
+/** While a build runs: three ants marching along the progress bar (they stand still while paused). */
+@Composable
+fun AntCrawl(progress: Float, paused: Boolean = false, modifier: Modifier = Modifier) {
+    val t = androidx.compose.animation.core.rememberInfiniteTransition(label = "ants")
+    val walk by t.animateFloat(0f, 1f, androidx.compose.animation.core.infiniteRepeatable(
+        androidx.compose.animation.core.tween(3600, easing = androidx.compose.animation.core.LinearEasing)), label = "walk")
+    val step by t.animateFloat(-1f, 1f, androidx.compose.animation.core.infiniteRepeatable(
+        androidx.compose.animation.core.tween(160), androidx.compose.animation.core.RepeatMode.Reverse), label = "step")
+    androidx.compose.foundation.layout.BoxWithConstraints(modifier.fillMaxWidth().height(30.dp)) {
+        val ant = 20.dp
+        val span = maxWidth - ant
+        for (k in 0 until 3) {
+            val pos = if (paused) (0.1f + k * 0.12f) else (walk + k / 3f) % 1f
+            val bob = if (paused) 0f else step * (if (k % 2 == 0) 1.2f else -1.2f)
+            AntMark(20, modifier = Modifier.align(Alignment.TopStart).offset(x = span * pos, y = (2f + bob).dp)
+                .graphicsLayer { scaleX = -1f; rotationZ = if (paused) 0f else step * 4f })
+        }
+        androidx.compose.material3.LinearProgressIndicator(progress = { progress }, color = Accent, trackColor = Hairline,
+            modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth())
+    }
+}

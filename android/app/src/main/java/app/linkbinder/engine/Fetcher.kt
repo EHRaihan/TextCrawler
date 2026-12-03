@@ -51,6 +51,8 @@ class Fetcher(
     val canRender: Boolean get() = renderer != null && s.renderJs
     /** Sites that only work in the browser engine (bot checks, JavaScript shells): later pages go straight there. */
     private val renderHosts = HashSet<String>()
+    /** Sites where the browser engine was challenged but plain requests work: later pages skip the engine. */
+    private val plainHosts = HashSet<String>()
 
     /** Extra per-site delay (ms) added after a site answers HTTP 429 "Too Many Requests". */
     private val slowDown = HashMap<String, Long>()
@@ -113,30 +115,63 @@ class Fetcher(
         return String(r.body, r.charset?.let { runCatching { charset(it) }.getOrNull() } ?: Charsets.UTF_8)
     }
 
-    suspend fun fetch(url: String, forceRender: Boolean = false): Page {
+    /**
+     * The access procedure every page goes through (docs/access-procedure.md):
+     *  1. plain request (per-site pacing, Retry-After, retries for transient errors only);
+     *  2. if that hits a bot check, block, login wall or JavaScript shell: the browser engine, and keep using it
+     *     for that site; a page that's only a JavaScript shell is rendered too;
+     *  3. a content-warning / age-gate page is passed by following its own "Yes, continue" link;
+     *  4. if it still fails, the error lists every step tried and what to do next.
+     */
+    suspend fun fetch(url: String, forceRender: Boolean = false, depth: Int = 0): Page {
         currentCoroutineContext().ensureActive()
         if (Urls.hostKey(url) == LOCAL_HOST) {
             val html = local?.invoke(url) ?: throw FetchException("Imported file not found: $url", Diagnosis.NOT_FOUND)
             return Page(url, url, Jsoup.parse(html, url), false)
         }
         val host = Urls.hostKey(url)
-        if ((forceRender || s.fetchMode == FetchMode.JS || host in renderHosts) && canRender) return checked(render(url), url)
-        val page = try {
-            static(url)
-        } catch (e: FetchException) {
-            // Auto mode: blocked or "enable JavaScript" answers often work in a real browser engine.
-            if (s.fetchMode == FetchMode.AUTO && canRender && e.diagnosis in setOf(Diagnosis.BOT_CHECK, Diagnosis.BLOCKED, Diagnosis.LOGIN, Diagnosis.NEEDS_JS)) {
-                log("  · ${e.diagnosis.label}; trying the browser engine…")
-                val p = checked(render(url), url)
-                if (renderHosts.add(host)) log("  · $host works in the browser engine; using it for the rest of its pages.")
-                return p
-            }
-            throw e
+        val trail = mutableListOf<String>()
+        fun fail(last: FetchException): Nothing {
+            if (last is RateLimitedException) throw last
+            throw FetchException("${last.diagnosis.label}. Tried: ${trail.joinToString(" → ")}. ${nextStep(last.diagnosis)}".trim(),
+                last.diagnosis)
         }
-        if (canRender && looksJsDependent(page.doc)) {
+        val renderFirst = (forceRender || s.fetchMode == FetchMode.JS || host in renderHosts) && canRender && host !in plainHosts
+        var page: Page? = null
+        if (!renderFirst) {
+            try {
+                page = static(url)
+                trail += "plain request ok"
+            } catch (e: FetchException) {
+                trail += "plain request: ${e.diagnosis.label.lowercase()}"
+                if (!(s.fetchMode == FetchMode.AUTO && canRender && e.diagnosis in ESCALATE)) fail(e)
+                log("  · ${e.diagnosis.label}; trying the browser engine…")
+            }
+        }
+        if (page == null) {
+            page = try {
+                checked(render(url), url).also { trail += "browser engine ok" }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: FetchException) {
+                trail += "browser engine: ${e.diagnosis.label.lowercase()}"
+                // JavaScript was on from the start: a check aimed at browsers may not apply to a plain request.
+                if (!renderFirst || e.diagnosis !in setOf(Diagnosis.BOT_CHECK, Diagnosis.BLOCKED)) fail(e)
+                try {
+                    static(url).also {
+                        trail += "plain request ok"; plainHosts += host
+                        log("  · The browser engine was challenged; the plain request worked (used for the rest of $host).")
+                    }
+                } catch (e2: FetchException) {
+                    trail += "plain request: ${e2.diagnosis.label.lowercase()}"
+                    fail(e)
+                }
+            }
+            if (!renderFirst && renderHosts.add(host)) log("  · $host works in the browser engine; using it for the rest of its pages.")
+        } else if (canRender && looksJsDependent(page.doc)) {
             log("  · Page needs JavaScript; rendering it on this device…")
             try {
-                return render(page.finalUrl).let { Page(url, it.finalUrl, it.doc, true) }.also {
+                page = render(page.finalUrl).let { Page(url, it.finalUrl, it.doc, true) }.also {
                     if (!looksJsDependent(it.doc) && renderHosts.add(host)) log("  · Using the browser engine for the rest of $host.")
                 }
             } catch (e: CancellationException) {
@@ -145,7 +180,19 @@ class Fetcher(
                 log("  ! Rendering failed (${e.message}); keeping the plain HTML.")
             }
         }
-        return page
+        return if (depth == 0) passInterstitial(page!!) else page!!
+    }
+
+    /** Content warnings and age gates ("This work could have adult content… Yes, Continue"): follow their own link once. */
+    private suspend fun passInterstitial(p: Page): Page {
+        val body = p.doc.body() ?: return p
+        val text = body.text()
+        if (text.length > 4000 || !GATE.containsMatchIn(text)) return p
+        val a = p.doc.select("a[href]").firstOrNull { PROCEED.matches(it.text().trim().trimEnd('.', '!', '»', '›').trim()) } ?: return p
+        val next = Urls.absolutize(p.finalUrl, a.attr("href")) ?: return p
+        if (!Urls.sameSite(next, p.finalUrl) || Urls.normalize(next) == Urls.normalize(p.finalUrl)) return p
+        log("  · Content-warning page; following its “${a.text().trim()}” link.")
+        return try { fetch(next, depth = 1).let { Page(p.url, it.finalUrl, it.doc, it.rendered) } } catch (e: FetchException) { p }
     }
 
     /** A rendered page that still shows a bot check means the user has to pass it in the in-app browser. */
@@ -282,6 +329,25 @@ class Fetcher(
     fun userAgentFor(url: String): String = if (isWikimedia(url)) HONEST_UA else s.userAgent
 
     companion object {
+        private val ESCALATE = setOf(Diagnosis.BOT_CHECK, Diagnosis.BLOCKED, Diagnosis.LOGIN, Diagnosis.NEEDS_JS)
+        private val GATE = Regex("adult content|mature content|explicit content|content warning|age verification|" +
+            "(are you|you must be|confirm (that )?you are) (over |at least )?(18|21)|over 18|18\\+ only|not safe for work|nsfw warning",
+            RegexOption.IGNORE_CASE)
+        val PROCEED = Regex("^(yes,? ?(continue|proceed|i am( over)? 18.*|i'm( over)? 18.*)|proceed( to .{1,30})?|continue( to .{1,30})?|" +
+            "i agree|agree( and continue)?|enter( (the )?site)?|i am (over |at least )?18.*|i'm (over |at least )?18.*|" +
+            "view (the )?(adult |mature )?(content|work|story)|show (the )?(work|story|content)|i understand.{0,40})$", RegexOption.IGNORE_CASE)
+
+        /** What the user can do about a failure, shown after the steps tried. */
+        fun nextStep(d: Diagnosis): String = when (d) {
+            Diagnosis.BOT_CHECK, Diagnosis.BLOCKED -> "Next: tap Verify in browser."
+            Diagnosis.LOGIN -> "Next: tap Sign in in browser."
+            Diagnosis.RATE_LIMITED -> "Next: wait a while, or raise the delay between requests."
+            Diagnosis.NEEDS_JS, Diagnosis.EMPTY -> "Next: Retry with JS."
+            Diagnosis.NOT_FOUND -> "Check the link."
+            Diagnosis.NETWORK -> "Next: check the connection, then Retry."
+            Diagnosis.OTHER -> ""
+        }
+
         const val HONEST_UA = "LinkBinder/3.0 (Android offline reading app; https://github.com/EHRaihan/TextCrawler)"
         private const val MAX_RETRY_AFTER = 180.0
         private val WIKIMEDIA = Regex("(^|\\.)(wikipedia|wikimedia|wiktionary|wikibooks|wikiquote|wikisource|wikiversity|" +
