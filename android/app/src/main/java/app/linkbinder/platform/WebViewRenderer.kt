@@ -28,6 +28,10 @@ class WebViewRenderer(private val context: Context) : Renderer {
     /** CSS selector clicked once before reading the page ("Load more", "Show all"…). */
     @Volatile var clickSelector = ""
 
+    /** Main-page load failure seen by the WebView (network error or HTTP status), reset for every page. */
+    @Volatile private var loadError: String? = null
+    @Volatile private var httpStatus = 0
+
     companion object {
         private val BLOCKED_HOSTS = listOf(
             "doubleclick.net", "googlesyndication.com", "googletagmanager.com", "google-analytics.com", "googleadservices.com",
@@ -56,6 +60,19 @@ class WebViewRenderer(private val context: Context) : Renderer {
         w.settings.mediaPlaybackRequiresUserGesture = true
         w.webViewClient = object : WebViewClient() {
             // Asset blocker: less RAM, faster pages, nothing tracked.
+            // A check page (403) that reloads into the real page (200) must not count as failed.
+            override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+                if (url != null && !url.startsWith("about:")) { httpStatus = 0; loadError = null }
+            }
+
+            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
+                if (request.isForMainFrame) loadError = "${error.description} (${error.errorCode})"
+            }
+
+            override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
+                if (request.isForMainFrame) httpStatus = response.statusCode
+            }
+
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
                 if (!request.isForMainFrame && shouldBlock(request.url.toString()))
                     WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0))) else null
@@ -79,6 +96,7 @@ class WebViewRenderer(private val context: Context) : Renderer {
     override suspend fun render(url: String, timeoutMs: Long): Pair<String, String> = withContext(Dispatchers.Main) {
         val w = view()
         js(w, "window.__lb_old = true; 1")   // mark the current page so we can tell when the new one has loaded
+        loadError = null; httpStatus = 0
         w.loadUrl(url)
         val deadline = SystemClock.uptimeMillis() + maxOf(10_000L, timeoutMs)
         while (SystemClock.uptimeMillis() < deadline) {
@@ -121,6 +139,9 @@ class WebViewRenderer(private val context: Context) : Renderer {
             div.innerHTML=d.body.innerHTML;f.parentNode.replaceChild(div,f);}}catch(e){}});return 1})()""")
         val html = decode(js(w, "document.documentElement.outerHTML"))
         val finalUrl = decode(js(w, "location.href")).ifBlank { url }
+        // Never hand back the WebView's own "Webpage not available" page as if it were the site.
+        loadError?.let { throw app.linkbinder.engine.RenderException("The page didn't load in the browser engine: $it", 0, html) }
+        if (httpStatus >= 400) throw app.linkbinder.engine.RenderException("HTTP $httpStatus in the browser engine", httpStatus, html)
         finalUrl to "<!doctype html>$html"
     }
 

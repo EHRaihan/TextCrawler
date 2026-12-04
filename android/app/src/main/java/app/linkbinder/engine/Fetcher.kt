@@ -32,6 +32,9 @@ const val LOCAL_HOST = "local.linkbinder"
 
 class Page(val url: String, val finalUrl: String, val doc: Document, val rendered: Boolean)
 
+/** The browser engine couldn't load a page: a network error ([status] 0) or an HTTP error status on the page itself. */
+class RenderException(message: String, val status: Int, val html: String) : java.io.IOException(message)
+
 /** Renders a page with a JavaScript-capable engine; returns (finalUrl, html). */
 fun interface Renderer {
     suspend fun render(url: String, timeoutMs: Long): Pair<String, String>
@@ -314,6 +317,11 @@ class Fetcher(
                 last = FetchException("timed out")
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: RenderException) {
+                last = e
+                // The page answered with an error (403, 404, bot check…): retrying won't change it.
+                if (e.status >= 400 && e.status != 429 && e.status < 500 || isBotCheck(e.html))
+                    throw FetchException("${diagnose(e.status, e.html).label} (HTTP ${e.status}) in the browser engine", diagnose(e.status, e.html))
             } catch (e: Exception) {
                 last = e
             }
@@ -321,6 +329,11 @@ class Fetcher(
                 log("  · Render failed (${last?.message}); retry $attempt/${attempts - 1}")
                 delay(min(2.0.pow(attempt), 30.0).toLong() * 1000)
             }
+        }
+        val l = last
+        if (l is RenderException) {
+            val d = if (l.status == 0) Diagnosis.NETWORK else diagnose(l.status, l.html)
+            throw FetchException("${l.message}", d)
         }
         throw FetchException("Could not render $url: ${last?.message}", Diagnosis.NEEDS_JS)
     }
